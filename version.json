@@ -1,20 +1,15 @@
 {
-  "version_code": 5,
-  "version_name": "1.0.4",
+  "version_code": 6,
+  "version_name": "1.0.5",
   "apk_url": "https://github.com/waizhussain9955/movie-app/releases/latest/download/StreamMax.apk",
-  "title": "StreamMax Update v1.0.4 🚀",
+  "title": "StreamMax Update v1.0.5 🚀",
   "changelog": [
-    "Smart initial auto-switch: App automatically probes & finds an active mirror on first tap without manual clicking",
-    "Playback lock: Video stream stays locked to current server during slow network buffering (no unexpected jumping)",
-    "100% Ad-Free clean streaming: Permanent clickjacking interceptor, popup blocker & zero ads",
-    "Added 🇵🇰 Pakistani Drama Serials section with native Urdu original audio (hides English/Hindi toggles)",
-    "Money Heist exclusive dual audio preference selector (English & Hindi Dubbed)",
-    "Fixed video player orientation & smooth single-tap minimize back to portrait",
-    "Android 12+ sleek dark cinema splash screen with official StreamMax branding",
-    "Real direct MP4 offline downloads via dual-audio resolvers",
-    "Hardware volume button sync: Physical phone volume keys & right-side vertical swipe now directly control real mobile media volume",
-    "Movie-only screen brightness: Left-side swipe controls video display brightness without affecting device system brightness"
+    "New Dynamic Top 5 Latest Movies Home Slider with verified release dates & offline cache fallback",
+    "Direct 1-second HD MP4 Downloads & fast streaming across Tum Bin, Ghost Soldier, Fight Club & more",
+    "Hindi Dubbed auto-routing & audio track selector for South Indian movies (Jailer, Leo, Salaar, Pushpa 2, KGF)",
+    "Fixed player false timeout warnings, blocked untrusted ad redirects, and prevented unwanted auto-switching",
+    "WebView security hardening, functional Profile settings with salted PIN lock, and Firebase v1.0.5 analytics sync"
   ],
   "force_update": false,
-  "file_size_mb": 51.5
+  "file_size_mb": 53.0
 }

@@ -3,8 +3,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import '../models/movie.dart';
 import '../services/api_service.dart';
 import '../services/download_service.dart';
-import '../services/netmirror_service.dart';
-import '../services/moviebox_service.dart';
+import '../services/player/stream_resolver_service.dart';
 import 'player_screen.dart';
 import 'provider_search_screen.dart';
 import '../services/firebase_service.dart';
@@ -36,15 +35,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   void initState() {
     super.initState();
     _currentMovie = widget.movie;
-    // Money Heist (71446) defaults to Hindi dub (with English toggle). Bollywood is native Hindi.
-    // All other series & movies (Game of Thrones, etc.) strictly default to English!
-    if (_currentMovie.id == 71446) {
-      _isHindiAudio = true;
-    } else if (_currentMovie.originalLanguage == 'hi') {
-      _isHindiAudio = true;
-    } else {
-      _isHindiAudio = false;
-    }
+    // Bollywood (hi), Money Heist (71446), Hindi Dubbed catalog items, and South Indian
+    // titles (ta/te/kn/ml like Jailer, Pushpa, Salaar, KGF) default to Hindi Dubbed.
+    _isHindiAudio = widget.initialHindiAudio || _currentMovie.prefersHindiDubByDefault;
     FirebaseService().logMovieView(
       title: widget.movie.title,
       id: widget.movie.id.toString(),
@@ -54,18 +47,19 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   }
 
   Future<void> _fetchDetails() async {
+    final inheritHindiDub = widget.movie.isHindiDubbed;
     // 1. If candidate is explicitly 'tv', load TV details
     if (_currentMovie.mediaType == 'tv') {
       final tvData = await ApiService.getTVDetails(widget.movie.id);
       final seasons = tvData['seasons'] as List<Season>? ?? [];
       if (seasons.isNotEmpty && mounted) {
+        final mergedTv = (tvData['movie'] as Movie).copyWith(
+          mediaType: 'tv',
+          isHindiDubbed: inheritHindiDub,
+        );
         setState(() {
-          _currentMovie = (tvData['movie'] as Movie).copyWith(mediaType: 'tv');
-          if (_currentMovie.id == 71446 || _currentMovie.originalLanguage == 'hi') {
-            _isHindiAudio = true;
-          } else {
-            _isHindiAudio = false;
-          }
+          _currentMovie = mergedTv;
+          _isHindiAudio = widget.initialHindiAudio || mergedTv.prefersHindiDubByDefault;
           _seasons = seasons;
           _selectedSeasonNumber = seasons.first.seasonNumber;
         });
@@ -83,13 +77,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
          widget.movie.title.toLowerCase().contains(full.title.toLowerCase()));
 
     if (full != null && titleMatch && mounted) {
+      final merged = full.copyWith(
+        isHindiDubbed: full.isHindiDubbed || inheritHindiDub,
+      );
       setState(() {
-        _currentMovie = full;
-        if (full.id == 71446 || full.originalLanguage == 'hi') {
-          _isHindiAudio = true;
-        } else {
-          _isHindiAudio = false;
-        }
+        _currentMovie = merged;
+        _isHindiAudio = widget.initialHindiAudio || merged.prefersHindiDubByDefault;
       });
       return;
     }
@@ -98,25 +91,24 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     final tvData = await ApiService.getTVDetails(widget.movie.id);
     final fallbackSeasons = tvData['seasons'] as List<Season>? ?? [];
     if (fallbackSeasons.isNotEmpty && mounted) {
+      final mergedTv = (tvData['movie'] as Movie).copyWith(
+        mediaType: 'tv',
+        isHindiDubbed: inheritHindiDub,
+      );
       setState(() {
-        _currentMovie = (tvData['movie'] as Movie).copyWith(mediaType: 'tv');
-        if (_currentMovie.id == 71446 || _currentMovie.originalLanguage == 'hi') {
-          _isHindiAudio = true;
-        } else {
-          _isHindiAudio = false;
-        }
+        _currentMovie = mergedTv;
+        _isHindiAudio = widget.initialHindiAudio || mergedTv.prefersHindiDubByDefault;
         _seasons = fallbackSeasons;
         _selectedSeasonNumber = fallbackSeasons.first.seasonNumber;
       });
       _loadEpisodes(_selectedSeasonNumber);
     } else if (full != null && mounted) {
+      final merged = full.copyWith(
+        isHindiDubbed: full.isHindiDubbed || inheritHindiDub,
+      );
       setState(() {
-        _currentMovie = full;
-        if (full.id == 71446 || full.originalLanguage == 'hi') {
-          _isHindiAudio = true;
-        } else {
-          _isHindiAudio = false;
-        }
+        _currentMovie = merged;
+        _isHindiAudio = widget.initialHindiAudio || merged.prefersHindiDubByDefault;
       });
     }
   }
@@ -171,41 +163,13 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       } catch (_) {}
     }
 
-    // Resolve MovieBox 100% Real Hindi Dubbed Stream ONLY for Money Heist in Hindi mode or Bollywood
-    String? movieBoxUrl;
-    if (_isHindiAudio && (_currentMovie.id == 71446 || _currentMovie.isHindi)) {
-      try {
-        movieBoxUrl = await MovieBoxService.getHindiStream(
-          tmdbId: _currentMovie.id,
-          isTv: isTv,
-          season: sNum,
-          episode: epNum,
-        );
-      } catch (_) {}
-    }
-
-    // Resolve NetMirror HLS Stream ONLY for Money Heist in Hindi mode or Bollywood
-    String? netmirrorUrl;
-    if (_isHindiAudio && (_currentMovie.id == 71446 || _currentMovie.isHindi)) {
-      try {
-        netmirrorUrl = await NetMirrorService.resolveStream(
-          _currentMovie.title,
-          isTv: isTv,
-          season: sNum,
-          episode: epNum,
-        ).timeout(const Duration(seconds: 15), onTimeout: () => null);
-      } catch (_) {}
-    }
-
-    final servers = ApiService.generateServers(
-      _currentMovie.id,
+    // Resolve fast streams in parallel (MovieBox + NetMirror + live mirrors)
+    final resolved = await StreamResolverService.resolveServers(
+      _currentMovie,
       isTv: isTv,
       season: sNum,
       episode: epNum,
       isHindiAudio: _isHindiAudio,
-      netMirrorStreamUrl: netmirrorUrl,
-      movieBoxStreamUrl: movieBoxUrl,
-      originalLanguage: _currentMovie.originalLanguage,
     );
 
     if (mounted) {
@@ -214,7 +178,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         MaterialPageRoute(
           builder: (_) => PlayerScreen(
             movie: _currentMovie,
-            servers: servers,
+            servers: resolved.servers,
             episodeTitle: episodeTitle ?? (isTv ? 'Season $sNum Episode $epNum' : null),
             seasonNumber: isTv ? sNum : null,
             episodeNumber: isTv ? epNum : null,
@@ -421,7 +385,10 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                           ],
                         ),
                       )
-                    else if (_currentMovie.id == 71446)
+                    else if (_currentMovie.id == 71446 ||
+                        _currentMovie.isSouthIndian ||
+                        _currentMovie.isHindiDubbed ||
+                        widget.initialHindiAudio)
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
@@ -463,7 +430,15 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                                       ),
                                       child: Center(
                                         child: Text(
-                                          '🇬🇧 English Audio',
+                                          _currentMovie.isSouthIndian
+                                              ? switch (_currentMovie.originalLanguage) {
+                                                  'ta' => 'Original (Tamil)',
+                                                  'te' => 'Original (Telugu)',
+                                                  'kn' => 'Original (Kannada)',
+                                                  'ml' => 'Original (Malayalam)',
+                                                  _ => 'Original Audio',
+                                                }
+                                              : '🇬🇧 English Audio',
                                           style: TextStyle(
                                             color: !_isHindiAudio ? Colors.white : const Color(0xFF9EA3AE),
                                             fontSize: 12,
@@ -629,7 +604,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                 ),
-                                onPressed: () {
+                                onPressed: () async {
                                   if (isDownloaded) {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
@@ -652,24 +627,24 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                                       ),
                                     );
                                   } else {
-                                    DownloadService().startDownload(_currentMovie);
-                                    ScaffoldMessenger.of(context).showSnackBar(
+                                    final messenger = ScaffoldMessenger.of(context);
+                                    messenger.showSnackBar(
                                       SnackBar(
                                         behavior: SnackBarBehavior.floating,
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(10),
-                                          side: BorderSide(color: const Color(0xFFE50914).withValues(alpha: 0.5), width: 1.0),
-                                        ),
-                                        margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
                                         backgroundColor: const Color(0xF0131720),
+                                        margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
                                         content: Row(
                                           mainAxisAlignment: MainAxisAlignment.center,
                                           children: [
-                                            const Icon(Icons.file_download_outlined, color: Color(0xFFE50914), size: 18),
-                                            const SizedBox(width: 8),
+                                            const SizedBox(
+                                              width: 16,
+                                              height: 16,
+                                              child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFE50914)),
+                                            ),
+                                            const SizedBox(width: 10),
                                             Flexible(
                                               child: Text(
-                                                'Downloading "${_currentMovie.title}" for offline watching...',
+                                                'Resolving download for "${_currentMovie.title}"...',
                                                 style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
                                                 overflow: TextOverflow.ellipsis,
                                               ),
@@ -677,6 +652,57 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                                           ],
                                         ),
                                         duration: const Duration(seconds: 2),
+                                      ),
+                                    );
+                                    final result = await DownloadService().startDownload(_currentMovie);
+                                    if (!mounted) return;
+                                    messenger.hideCurrentSnackBar();
+                                    messenger.showSnackBar(
+                                      SnackBar(
+                                        behavior: SnackBarBehavior.floating,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(10),
+                                          side: BorderSide(
+                                            color: (result.isOk ? const Color(0xFF00E676) : const Color(0xFFE50914)).withValues(alpha: 0.5),
+                                            width: 1.0,
+                                          ),
+                                        ),
+                                        margin: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+                                        backgroundColor: const Color(0xF0131720),
+                                        content: Row(
+                                          children: [
+                                            Icon(
+                                              result.isOk ? Icons.file_download_done_rounded : Icons.error_outline_rounded,
+                                              color: result.isOk ? const Color(0xFF00E676) : const Color(0xFFE50914),
+                                              size: 18,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: Text(
+                                                result.message,
+                                                style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        duration: const Duration(seconds: 4),
+                                        action: result.outcome == DownloadOutcome.noSourceAvailable
+                                            ? SnackBarAction(
+                                                label: 'Providers',
+                                                textColor: const Color(0xFF00E676),
+                                                onPressed: () {
+                                                  Navigator.push(
+                                                    context,
+                                                    MaterialPageRoute(
+                                                      builder: (_) => ProviderSearchScreen(
+                                                        initialQuery: _currentMovie.title,
+                                                        movie: _currentMovie,
+                                                      ),
+                                                    ),
+                                                  );
+                                                },
+                                              )
+                                            : null,
                                       ),
                                     );
                                   }

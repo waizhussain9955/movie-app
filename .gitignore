@@ -37,8 +37,15 @@ Thumbs.db
 # Scratch temp files
 scratch/
 
-# Private Developer Documents (Never Push to GitHub)
+# Private Developer Documents & Secrets (Never Push to GitHub)
 PRIVATE_*.md
 *SECRET*
 PRIVATE_DEVELOPER_GUIDE.md
+*.jks
+*.keystore
+key.properties
+**/key.properties
+.env
+**/.env
+
 

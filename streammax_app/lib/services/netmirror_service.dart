@@ -25,7 +25,7 @@ class NetMirrorService {
     'Accept': 'application/json, text/plain, */*',
   };
 
-  /// Resolve active NewTV backend URL (with 1-hour cache)
+  /// Resolve active NewTV backend URL (with 1-hour cache and fast parallel probe)
   static Future<String?> getApiUrl() async {
     if (_resolvedApiUrl != null && _apiResolvedAt != null) {
       if (DateTime.now().difference(_apiResolvedAt!).inMinutes < 60) {
@@ -33,24 +33,34 @@ class NetMirrorService {
       }
     }
 
-    for (final domain in _discoveryDomains) {
-      try {
-        final res = await http.get(
-          Uri.parse('$domain/checknewtv.php'),
-          headers: _headers,
-        ).timeout(const Duration(seconds: 12));
+    // Probe top discovery domains in parallel with a tight 4s timeout so UI never hangs
+    final results = await Future.wait(
+      _discoveryDomains.take(4).map((domain) async {
+        try {
+          final res = await http.get(
+            Uri.parse('$domain/checknewtv.php'),
+            headers: _headers,
+          ).timeout(const Duration(seconds: 4));
 
-        if (res.statusCode == 200) {
-          final data = json.decode(res.body);
-          if (data['token_hash'] != null) {
-            final decoded = utf8.decode(base64.decode(data['token_hash'].toString()));
-            _resolvedApiUrl = decoded.replaceAll(RegExp(r'/+$'), '');
-            _apiResolvedAt = DateTime.now();
-            debugPrint('✅ [NetMirror] Resolved active API: $_resolvedApiUrl');
-            return _resolvedApiUrl;
+          if (res.statusCode == 200) {
+            final data = json.decode(res.body);
+            if (data['token_hash'] != null) {
+              final decoded = utf8.decode(base64.decode(data['token_hash'].toString()));
+              return decoded.replaceAll(RegExp(r'/+$'), '');
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+        return null;
+      }),
+    );
+
+    for (final url in results) {
+      if (url != null && url.startsWith('http')) {
+        _resolvedApiUrl = url;
+        _apiResolvedAt = DateTime.now();
+        debugPrint('✅ [NetMirror] Resolved active API: $_resolvedApiUrl');
+        return _resolvedApiUrl;
+      }
     }
 
     // Default known reliable fallback
@@ -152,29 +162,34 @@ class NetMirrorService {
       // 1. Clean title for search (e.g. remove year or extra text)
       final cleanTitle = title.split('(').first.split(':').first.trim();
 
-      // Search across OTT providers:
-      // nf = Netflix, hs = Hotstar / HBO (Game of Thrones, Avengers, Marvel), pv = Prime Video (Mirzapur, The Boys)
+      // Search across OTT providers in parallel for fast response (nf=Netflix, hs=Hotstar, pv=Prime Video)
       final ottList = ['nf', 'hs', 'pv'];
+      final searchBatches = await Future.wait(
+        ottList.map((ott) async {
+          try {
+            final searchRes = await http.get(
+              Uri.parse('$api/newtv/search.php?s=${Uri.encodeComponent(cleanTitle)}'),
+              headers: {..._headers, 'Ott': ott},
+            ).timeout(const Duration(seconds: 4));
+
+            if (searchRes.statusCode == 200) {
+              final searchData = json.decode(searchRes.body);
+              final r = searchData['searchResult'] as List? ?? [];
+              if (r.isNotEmpty) return (ott, r);
+            }
+          } catch (_) {}
+          return (ott, <dynamic>[]);
+        }),
+      );
+
       List results = [];
       String activeOtt = 'nf';
-
-      for (final ott in ottList) {
-        try {
-          final searchRes = await http.get(
-            Uri.parse('$api/newtv/search.php?s=${Uri.encodeComponent(cleanTitle)}'),
-            headers: {..._headers, 'Ott': ott},
-          ).timeout(const Duration(seconds: 12));
-
-          if (searchRes.statusCode == 200) {
-            final searchData = json.decode(searchRes.body);
-            final r = searchData['searchResult'] as List? ?? [];
-            if (r.isNotEmpty) {
-              results = r;
-              activeOtt = ott;
-              break;
-            }
-          }
-        } catch (_) {}
+      for (final batch in searchBatches) {
+        if (batch.$2.isNotEmpty) {
+          activeOtt = batch.$1;
+          results = batch.$2;
+          break;
+        }
       }
 
       if (results.isEmpty) return null;

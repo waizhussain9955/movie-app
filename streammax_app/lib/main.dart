@@ -5,12 +5,15 @@ import 'package:firebase_analytics/firebase_analytics.dart';
 import 'screens/home_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/player_screen.dart';
+import 'screens/profile_screen.dart';
 import 'services/download_service.dart';
 import 'services/update_service.dart';
 import 'services/firebase_service.dart';
+import 'services/settings_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SettingsService().init();
   await DownloadService().init();
   
   // Await Firebase init with a safe 3-second timeout so it never blocks offline launch
@@ -37,12 +40,12 @@ class StreamMaxApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final analytics = FirebaseService().analytics ?? FirebaseAnalytics.instance;
+    final analytics = FirebaseService().analytics;
     return MaterialApp(
       title: 'StreamMax',
       debugShowCheckedModeBanner: false,
       navigatorObservers: [
-        FirebaseAnalyticsObserver(analytics: analytics),
+        if (analytics != null) FirebaseAnalyticsObserver(analytics: analytics),
       ],
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -112,7 +115,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     const HomeScreen(),
     const SearchScreen(),
     const RealDownloadsTab(),
-    const ProfilePlaceholderTab(),
+    const ProfileTab(),
   ];
 
   @override
@@ -346,26 +349,38 @@ class RealDownloadsTab extends StatelessWidget {
                           const SizedBox(height: 4),
                           Text(
                             item.isCompleted
-                                ? 'Ready to watch offline • ${item.size}'
-                                : 'Downloading • ${(item.progress * 100).toInt()}% (${item.speed})',
+                                ? 'Ready offline • ${item.size}'
+                                : item.isFailed
+                                    ? (item.errorMessage ?? 'Download failed')
+                                    : item.isPaused
+                                        ? 'Paused • ${(item.progress * 100).toInt()}% (${item.size})'
+                                        : 'Downloading • ${(item.progress * 100).toInt()}% (${item.speed})',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: item.isCompleted ? Colors.green : Colors.grey[400],
+                              color: item.isCompleted
+                                  ? const Color(0xFF00E676)
+                                  : item.isFailed
+                                      ? const Color(0xFFE50914)
+                                      : Colors.grey[400],
                               fontSize: 12,
                             ),
                           ),
                           const SizedBox(height: 8),
-                          if (!item.isCompleted)
+                          if (item.isActive || item.isPaused)
                             LinearProgressIndicator(
-                              value: item.progress,
+                              value: item.progress > 0 ? item.progress : null,
                               backgroundColor: Colors.white12,
-                              color: const Color(0xFFE50914),
+                              color: item.isPaused
+                                  ? Colors.amber
+                                  : const Color(0xFFE50914),
                               minHeight: 4,
                             ),
                         ],
                       ),
                     ),
 
-                    // Action Icon
+                    // Action Icons
                     if (item.isCompleted)
                       Row(
                         mainAxisSize: MainAxisSize.min,
@@ -402,12 +417,53 @@ class RealDownloadsTab extends StatelessWidget {
                           ),
                         ],
                       )
+                    else if (item.isFailed)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.refresh_rounded, color: Colors.amber, size: 24),
+                            tooltip: 'Retry Download',
+                            onPressed: () => DownloadService().retryDownload(movie.id),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close, color: Colors.grey, size: 20),
+                            tooltip: 'Remove',
+                            onPressed: () => DownloadService().removeDownload(movie.id),
+                          ),
+                        ],
+                      )
+                    else if (item.isPaused)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.play_arrow_rounded, color: Color(0xFF00E676), size: 26),
+                            tooltip: 'Resume Download',
+                            onPressed: () => DownloadService().resumeDownload(movie.id),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close, color: Colors.grey, size: 20),
+                            tooltip: 'Cancel Download',
+                            onPressed: () => DownloadService().cancelDownload(movie.id),
+                          ),
+                        ],
+                      )
                     else
-                      IconButton(
-                        icon: const Icon(Icons.close, color: Colors.grey, size: 20),
-                        onPressed: () {
-                          DownloadService().removeDownload(movie.id);
-                        },
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.pause_rounded, color: Colors.white70, size: 22),
+                            tooltip: 'Pause Download',
+                            onPressed: () => DownloadService().pauseDownload(movie.id),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.close, color: Colors.grey, size: 20),
+                            tooltip: 'Cancel Download',
+                            onPressed: () => DownloadService().cancelDownload(movie.id),
+                          ),
+                        ],
                       ),
                   ],
                 ),
@@ -415,81 +471,6 @@ class RealDownloadsTab extends StatelessWidget {
             },
           );
         },
-      ),
-    );
-  }
-}
-
-class ProfilePlaceholderTab extends StatelessWidget {
-  const ProfilePlaceholderTab({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0F0F0F),
-      appBar: AppBar(title: const Text('My Profile')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Center(
-            child: CircleAvatar(
-              radius: 40,
-              backgroundColor: Color(0xFFE50914),
-              child: Icon(Icons.person, size: 48, color: Colors.white),
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Center(
-            child: Text(
-              'Guest User (Guest Mode Active)',
-              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-            ),
-          ),
-          const SizedBox(height: 4),
-          Center(
-            child: Text(
-              'Device ID: SM-${DateTime.now().year}-GUEST',
-              style: TextStyle(color: Colors.grey[500], fontSize: 12),
-            ),
-          ),
-          const SizedBox(height: 28),
-          _buildSettingTile(
-            Icons.system_update_rounded,
-            'Check for Updates',
-            'Current version: v${UpdateService.currentVersion} (Tap to check)',
-            onTap: () => UpdateService().checkUpdate(context, silent: false),
-            iconColor: const Color(0xFF00E676),
-          ),
-          _buildSettingTile(Icons.cast, 'Cast to Smart TV / Chromecast', 'Configure DLNA & AirPlay'),
-          _buildSettingTile(Icons.high_quality, 'Default Video Quality', '1080p Full HD'),
-          _buildSettingTile(Icons.wifi, 'Download on Wi-Fi Only', 'Enabled'),
-          _buildSettingTile(Icons.lock_outline, 'Parental Control (Kids PIN)', 'Disabled'),
-          _buildSettingTile(Icons.info_outline, 'About StreamMax', 'v${UpdateService.currentVersion} (Official Pro Edition)'),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSettingTile(
-    IconData icon,
-    String title,
-    String subtitle, {
-    VoidCallback? onTap,
-    Color? iconColor,
-  }) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: const Color(0xFF131720),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF202634)),
-      ),
-      child: ListTile(
-        onTap: onTap,
-        leading: Icon(icon, color: iconColor ?? const Color(0xFFE50914)),
-        title: Text(title, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
-        subtitle: Text(subtitle, style: const TextStyle(color: Color(0xFF9EA3AE), fontSize: 12)),
-        trailing: const Icon(Icons.chevron_right, color: Color(0xFF7E8695)),
       ),
     );
   }

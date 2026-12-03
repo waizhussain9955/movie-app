@@ -71,6 +71,14 @@ class Movie {
 
   bool get isHindi => originalLanguage == 'hi';
 
+  /// True for Tamil, Telugu, Kannada, and Malayalam titles that users expect dubbed in Hindi.
+  bool get isSouthIndian =>
+      const {'ta', 'te', 'kn', 'ml'}.contains(originalLanguage.toLowerCase());
+
+  /// True when Hindi dubbed / Hindi audio should be selected and resolved by default.
+  bool get prefersHindiDubByDefault =>
+      isHindi || isHindiDubbed || isSouthIndian || id == 71446;
+
   bool get isUpcoming {
     if (releaseDate != null && releaseDate!.isNotEmpty) {
       try {
@@ -118,8 +126,8 @@ class Movie {
       genres: (json['genres'] as List?)?.map((g) => g is Map ? g['name'].toString() : g.toString()).toList() ?? [],
       runtime: json['runtime'],
       servers: parsedServers,
-      releaseDate: json['release_date'] ?? json['first_air_date'],
-      originalLanguage: json['original_language']?.toString() ?? 'en',
+      releaseDate: json['releaseDate'] ?? json['release_date'] ?? json['first_air_date'],
+      originalLanguage: (json['originalLanguage'] ?? json['original_language'])?.toString() ?? 'en',
       isHindiDubbed: json['isHindiDubbed'] ?? false,
     );
   }

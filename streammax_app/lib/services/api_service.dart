@@ -53,7 +53,58 @@ class ApiService {
     }
   }
 
-  /// Fetch Home Feed with Parallel Concurrency — 9 categories, 30 latest movies
+  static Future<http.Response?> _safeGet(String url, String tag) async {
+    try {
+      final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 6));
+      if (res.statusCode != 200) {
+        debugPrint('[ApiService] $tag failed with HTTP ${res.statusCode}');
+        return null;
+      }
+      return res;
+    } catch (e) {
+      debugPrint('[ApiService] $tag request error: $e');
+      return null;
+    }
+  }
+
+  /// Selects the Top 5 Latest Eligible Movies sorted by verified release date descending.
+  static List<Movie> selectTop5LatestMovies(List<Movie> candidates) {
+    final now = DateTime.now();
+    final eligible = candidates.where((m) {
+      if ((m.backdropUrl == null || m.backdropUrl!.isEmpty) &&
+          (m.posterUrl == null || m.posterUrl!.isEmpty)) {
+        return false;
+      }
+      if (m.releaseDate == null || m.releaseDate!.isEmpty) return false;
+      final parsed = DateTime.tryParse(m.releaseDate!);
+      if (parsed == null) return false;
+      return !parsed.isAfter(now);
+    }).toList();
+
+    eligible.sort((a, b) {
+      final da = DateTime.tryParse(a.releaseDate ?? '') ?? DateTime(1900);
+      final db = DateTime.tryParse(b.releaseDate ?? '') ?? DateTime(1900);
+      final cmp = db.compareTo(da);
+      if (cmp != 0) return cmp;
+      return b.rating.compareTo(a.rating);
+    });
+
+    if (eligible.length >= 5) {
+      return eligible.take(5).toList();
+    }
+    // Backfill only with remaining valid latest items if fewer than 5 had dates
+    final seen = eligible.map((m) => m.id).toSet();
+    final merged = List<Movie>.from(eligible);
+    for (final m in candidates) {
+      if (merged.length >= 5) break;
+      if (!m.isUpcoming && seen.add(m.id)) {
+        merged.add(m);
+      }
+    }
+    return merged.take(5).toList();
+  }
+
+  /// Fetch Home Feed with isolated per-category resilience (one timeout never drops other categories)
   static Future<Map<String, List<Movie>>> getHomeFeed({bool isOfflineOnly = false}) async {
     if (isOfflineOnly) {
       final cached = await getCachedHomeFeed();
@@ -61,108 +112,104 @@ class ApiService {
       return _buildSampleFeed();
     }
 
+    final cachedFeed = await getCachedHomeFeed();
+
     try {
-      final futures = await Future.wait([
-        // 0: Trending Movies (30 results = page1 + page2 combined)
-        http.get(Uri.parse('$tmdbFallbackUrl/trending/movie/week?api_key=$tmdbApiKey&page=1')).timeout(const Duration(seconds: 4)),
+      final responses = await Future.wait([
+        // 0: Trending Movies
+        _safeGet('$tmdbFallbackUrl/trending/movie/week?api_key=$tmdbApiKey&page=1', 'trending'),
         // 1: Trending TV Series
-        http.get(Uri.parse('$tmdbFallbackUrl/trending/tv/week?api_key=$tmdbApiKey&page=1')).timeout(const Duration(seconds: 4)),
+        _safeGet('$tmdbFallbackUrl/trending/tv/week?api_key=$tmdbApiKey&page=1', 'series'),
         // 2: Bollywood & Hindi Original
-        http.get(Uri.parse('$tmdbFallbackUrl/discover/movie?api_key=$tmdbApiKey&with_original_language=hi&sort_by=popularity.desc&page=1')).timeout(const Duration(seconds: 4)),
+        _safeGet('$tmdbFallbackUrl/discover/movie?api_key=$tmdbApiKey&with_original_language=hi&sort_by=popularity.desc&page=1', 'bollywood'),
         // 3: Top Rated Movies
-        http.get(Uri.parse('$tmdbFallbackUrl/movie/top_rated?api_key=$tmdbApiKey&page=1')).timeout(const Duration(seconds: 4)),
-        // 4: Latest / Now Playing in Cinemas (30 newest)
-        http.get(Uri.parse('$tmdbFallbackUrl/movie/now_playing?api_key=$tmdbApiKey&page=1')).timeout(const Duration(seconds: 4)),
+        _safeGet('$tmdbFallbackUrl/movie/top_rated?api_key=$tmdbApiKey&page=1', 'topRated'),
+        // 4: Latest / Now Playing in Cinemas
+        _safeGet('$tmdbFallbackUrl/movie/now_playing?api_key=$tmdbApiKey&page=1', 'latest'),
         // 5: Action & Thriller Movies
-        http.get(Uri.parse('$tmdbFallbackUrl/discover/movie?api_key=$tmdbApiKey&with_genres=28,53&sort_by=popularity.desc')).timeout(const Duration(seconds: 4)),
+        _safeGet('$tmdbFallbackUrl/discover/movie?api_key=$tmdbApiKey&with_genres=28,53&sort_by=popularity.desc', 'action'),
         // 6: Hollywood Blockbusters (English language, high revenue)
-        http.get(Uri.parse('$tmdbFallbackUrl/discover/movie?api_key=$tmdbApiKey&with_original_language=en&sort_by=revenue.desc')).timeout(const Duration(seconds: 4)),
-        // 7: Hindi Dubbed Hollywood (Multi-Language filter)
-        http.get(Uri.parse('$tmdbFallbackUrl/discover/movie?api_key=$tmdbApiKey&with_original_language=en&sort_by=popularity.desc')).timeout(const Duration(seconds: 4)),
-        // 8: Popular Anime (Japanese animation, any media type)
-        http.get(Uri.parse('$tmdbFallbackUrl/discover/tv?api_key=$tmdbApiKey&with_genres=16&with_original_language=ja&sort_by=popularity.desc')).timeout(const Duration(seconds: 4)),
-        // 9: Pakistani Drama Serials (Urdu original series)
-        http.get(Uri.parse('$tmdbFallbackUrl/discover/tv?api_key=$tmdbApiKey&with_original_language=ur&sort_by=popularity.desc&page=1')).timeout(const Duration(seconds: 4)),
-      ]).catchError((_) => <http.Response>[]);
+        _safeGet('$tmdbFallbackUrl/discover/movie?api_key=$tmdbApiKey&with_original_language=en&sort_by=revenue.desc', 'hollywood'),
+        // 7: Hindi Dubbed / Pan-India Multi-Audio Releases
+        _safeGet('$tmdbFallbackUrl/discover/movie?api_key=$tmdbApiKey&with_original_language=te|ta|kn|ml&region=IN&sort_by=popularity.desc&page=1', 'hindiDubbed'),
+        // 8: Popular Anime (Japanese animation)
+        _safeGet('$tmdbFallbackUrl/discover/tv?api_key=$tmdbApiKey&with_genres=16&with_original_language=ja&sort_by=popularity.desc', 'anime'),
+        // 9: Pakistani Drama Serials (Urdu Drama genre 18 from PK)
+        _safeGet('$tmdbFallbackUrl/discover/tv?api_key=$tmdbApiKey&with_original_language=ur&with_origin_country=PK&with_genres=18&sort_by=popularity.desc&page=1', 'pakistani_dramas'),
+      ]);
 
-      List<Movie> movies = [];
-      List<Movie> tvShows = [];
-      List<Movie> bollywood = [];
-      List<Movie> topRated = [];
-      List<Movie> latestMovies = [];
-      List<Movie> actionMovies = [];
-      List<Movie> hollywood = [];
-      List<Movie> hindiDubbed = [];
-      List<Movie> anime = [];
-      List<Movie> pakistaniDramas = [];
-
-      if (futures.isNotEmpty && futures[0].statusCode == 200) {
-        final data = json.decode(futures[0].body)['results'] as List? ?? [];
-        movies = data.map((item) => _mapJsonToMovie(item, 'movie')).toList();
-      }
-      if (futures.length > 1 && futures[1].statusCode == 200) {
-        final d = json.decode(futures[1].body)['results'] as List? ?? [];
-        tvShows = d.map((item) => _mapJsonToMovie(item, 'tv')).toList();
-      }
-      if (futures.length > 2 && futures[2].statusCode == 200) {
-        final d = json.decode(futures[2].body)['results'] as List? ?? [];
-        bollywood = d.where((i) => i['poster_path'] != null).map((item) => _mapJsonToMovie(item, 'movie')).toList();
-      }
-      if (futures.length > 3 && futures[3].statusCode == 200) {
-        final d = json.decode(futures[3].body)['results'] as List? ?? [];
-        topRated = d.map((item) => _mapJsonToMovie(item, 'movie')).toList();
-      }
-      if (futures.length > 4 && futures[4].statusCode == 200) {
-        final d = json.decode(futures[4].body)['results'] as List? ?? [];
-        // Take 30 latest movies
-        latestMovies = d.where((i) => i['poster_path'] != null).take(30).map((item) => _mapJsonToMovie(item, 'movie')).toList();
-      }
-      if (futures.length > 5 && futures[5].statusCode == 200) {
-        final d = json.decode(futures[5].body)['results'] as List? ?? [];
-        actionMovies = d.where((i) => i['poster_path'] != null).map((item) => _mapJsonToMovie(item, 'movie')).toList();
-      }
-      if (futures.length > 6 && futures[6].statusCode == 200) {
-        final d = json.decode(futures[6].body)['results'] as List? ?? [];
-        hollywood = d.where((i) => i['poster_path'] != null).map((item) => _mapJsonToMovie(item, 'movie')).toList();
-      }
-      if (futures.length > 7 && futures[7].statusCode == 200) {
-        final d = json.decode(futures[7].body)['results'] as List? ?? [];
-        hindiDubbed = d.where((i) => i['poster_path'] != null).map((item) => _mapJsonToMovie(item, 'movie')).toList();
-      }
-      if (futures.length > 8 && futures[8].statusCode == 200) {
-        final d = json.decode(futures[8].body)['results'] as List? ?? [];
-        anime = d.where((i) => i['poster_path'] != null).map((item) => _mapJsonToMovie(item, 'tv')).toList();
-      }
-      if (futures.length > 9 && futures[9].statusCode == 200) {
-        final d = json.decode(futures[9].body)['results'] as List? ?? [];
-        pakistaniDramas = d.where((i) => i['poster_path'] != null).map((item) => _mapJsonToMovie(item, 'tv')).toList();
+      List<Movie> parseMovies(http.Response? res, String type, {bool hindiDubbed = false, int? limit}) {
+        if (res == null) return [];
+        try {
+          final results = json.decode(res.body)['results'] as List? ?? [];
+          var mapped = results
+              .where((i) => i['poster_path'] != null)
+              .map((item) => _mapJsonToMovie(item, type, isHindiDubbed: hindiDubbed));
+          if (limit != null) mapped = mapped.take(limit);
+          return mapped.toList();
+        } catch (e) {
+          debugPrint('[ApiService] JSON parse error ($type): $e');
+          return [];
+        }
       }
 
-      if (movies.isNotEmpty || latestMovies.isNotEmpty) {
+      final movies = parseMovies(responses[0], 'movie');
+      final tvShows = parseMovies(responses[1], 'tv');
+      final bollywood = parseMovies(responses[2], 'movie');
+      final topRated = parseMovies(responses[3], 'movie');
+      final latestMovies = parseMovies(responses[4], 'movie', limit: 30);
+      final actionMovies = parseMovies(responses[5], 'movie');
+      final hollywood = parseMovies(responses[6], 'movie');
+      final hindiDubbed = parseMovies(responses[7], 'movie', hindiDubbed: true);
+      final anime = parseMovies(responses[8], 'tv');
+      var pakistaniDramas = parseMovies(responses[9], 'tv');
+
+      // Secondary Urdu TV query if strict drama filter came up empty
+      if (pakistaniDramas.isEmpty) {
+        final urFallbackRes = await _safeGet(
+          '$tmdbFallbackUrl/discover/tv?api_key=$tmdbApiKey&with_original_language=ur&without_genres=10763,10764,10767&sort_by=popularity.desc&page=1',
+          'pakistani_dramas_fallback',
+        );
+        pakistaniDramas = parseMovies(urFallbackRes, 'tv');
+      }
+
+      final anyFresh = movies.isNotEmpty ||
+          latestMovies.isNotEmpty ||
+          tvShows.isNotEmpty ||
+          bollywood.isNotEmpty;
+
+      if (anyFresh) {
+        List<Movie> pickOrCache(List<Movie> fresh, String cacheKey) {
+          if (fresh.isNotEmpty) return fresh;
+          return cachedFeed?[cacheKey] ?? <Movie>[];
+        }
+
+        final resolvedLatest = pickOrCache(latestMovies, 'latest');
+        final heroSource = resolvedLatest.isNotEmpty ? resolvedLatest : pickOrCache(movies, 'trending');
+
         final feed = {
-          'hero': (latestMovies.isNotEmpty ? latestMovies : movies).take(5).toList(),
-          'latest': latestMovies.isNotEmpty ? latestMovies : movies.take(30).toList(),
-          'trending': movies,
-          'series': tvShows.isNotEmpty ? tvShows : movies.reversed.toList(),
-          'bollywood': bollywood.isNotEmpty ? bollywood : movies.skip(5).take(10).toList(),
-          'topRated': topRated.isNotEmpty ? topRated : movies.reversed.take(10).toList(),
-          'action': actionMovies.isNotEmpty ? actionMovies : movies.take(10).toList(),
-          'hollywood': hollywood.isNotEmpty ? hollywood : movies.take(10).toList(),
-          'hindiDubbed': hindiDubbed.isNotEmpty ? hindiDubbed : hollywood.take(10).toList(),
-          'anime': anime.isNotEmpty ? anime : tvShows.take(10).toList(),
-          'pakistani_dramas': pakistaniDramas.isNotEmpty ? pakistaniDramas : tvShows.take(10).toList(),
+          'hero': selectTop5LatestMovies(heroSource),
+          'latest': resolvedLatest,
+          'trending': pickOrCache(movies, 'trending'),
+          'series': pickOrCache(tvShows, 'series'),
+          'bollywood': pickOrCache(bollywood, 'bollywood'),
+          'topRated': pickOrCache(topRated, 'topRated'),
+          'action': pickOrCache(actionMovies, 'action'),
+          'hollywood': pickOrCache(hollywood, 'hollywood'),
+          'hindiDubbed': pickOrCache(hindiDubbed, 'hindiDubbed'),
+          'anime': pickOrCache(anime, 'anime'),
+          'pakistani_dramas': pickOrCache(pakistaniDramas, 'pakistani_dramas'),
         };
 
-        // Save fresh feed to cache in background
         _saveHomeFeedToCache(feed);
         return feed;
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ApiService] Home feed fetch error: $e');
+    }
 
-    // Resilient offline fallback: Try disk cache first
-    final cached = await getCachedHomeFeed();
-    if (cached != null) {
-      return cached;
+    if (cachedFeed != null) {
+      return cachedFeed;
     }
 
     return _buildSampleFeed();
@@ -173,15 +220,15 @@ class ApiService {
     return {
       'hero': sampleMovies.take(3).toList(),
       'latest': sampleMovies,
-      'trending': sampleMovies,
-      'series': sampleMovies.reversed.toList(),
-      'bollywood': sampleMovies,
+      'trending': sampleMovies.where((m) => m.mediaType == 'movie').toList(),
+      'series': sampleMovies.where((m) => m.mediaType == 'tv').toList(),
+      'bollywood': sampleMovies.where((m) => m.isHindi).toList(),
       'topRated': sampleMovies,
-      'action': sampleMovies,
-      'hollywood': sampleMovies,
-      'hindiDubbed': sampleMovies,
-      'anime': sampleMovies,
-      'pakistani_dramas': sampleMovies.reversed.toList(),
+      'action': sampleMovies.where((m) => m.mediaType == 'movie').toList(),
+      'hollywood': sampleMovies.where((m) => m.originalLanguage == 'en' && m.mediaType == 'movie').toList(),
+      'hindiDubbed': sampleMovies.where((m) => m.isHindiDubbed).toList(),
+      'anime': <Movie>[],
+      'pakistani_dramas': <Movie>[],
     };
   }
 
@@ -405,12 +452,14 @@ class ApiService {
   }) {
     final List<StreamServer> list = [];
 
-    // 1. MovieBox Official Hindi Dubbed (ONLY when user explicitly chose Hindi mode!)
-    if (isHindiAudio && movieBoxStreamUrl != null && movieBoxStreamUrl.isNotEmpty) {
+    // 1. MovieBox Direct HD MP4 Stream (100% clean direct CDN playback — fastest start)
+    if (movieBoxStreamUrl != null && movieBoxStreamUrl.isNotEmpty) {
       list.add(
         StreamServer(
           id: list.length + 1,
-          name: 'Server ${list.length + 1} (MovieBox VIP - 🇮🇳 100% Real Hindi Dub)',
+          name: isHindiAudio
+              ? 'Server ${list.length + 1} (MovieBox VIP - 🇮🇳 100% Real Hindi Dub)'
+              : 'Server ${list.length + 1} (Direct Fast HD MP4)',
           quality: '720p / 1080p HD',
           url: movieBoxStreamUrl,
         ),
@@ -435,45 +484,45 @@ class ApiService {
         list.addAll([
           StreamServer(
             id: list.length + 1,
-            name: 'Server ${list.length + 1} (MultiEmbed VIP - Asian Drama)',
-            quality: '1080p HD',
-            url: 'https://multiembed.mov/?video_id=$id&tmdb=1&s=$season&e=$episode',
-          ),
-          StreamServer(
-            id: list.length + 2,
-            name: 'Server ${list.length + 2} (AutoEmbed Pro - Fast Urdu)',
+            name: 'Server ${list.length + 1} (AutoEmbed Pro - Fast Urdu)',
             quality: '1080p HD',
             url: 'https://autoembed.to/tv/tmdb/$id-$season-$episode',
           ),
           StreamServer(
-            id: list.length + 3,
-            name: 'Server ${list.length + 3} (VidLink Pro HLS)',
+            id: list.length + 2,
+            name: 'Server ${list.length + 2} (VidLink Pro HLS)',
             quality: '1080p HD',
             url: 'https://vidlink.pro/tv/$id/$season/$episode?primaryColor=e50914',
           ),
           StreamServer(
-            id: list.length + 4,
-            name: 'Server ${list.length + 4} (VidSrc Net VIP - 🇵🇰 Fast Urdu Mirror)',
+            id: list.length + 3,
+            name: 'Server ${list.length + 3} (VidSrc Net VIP - 🇵🇰 Fast Urdu Mirror)',
             quality: '1080p HD',
             url: 'https://vidsrc.net/embed/tv?tmdb=$id&season=$season&episode=$episode',
           ),
           StreamServer(
+            id: list.length + 4,
+            name: 'Server ${list.length + 4} (VidSrc To HD)',
+            quality: '1080p HD',
+            url: 'https://vidsrc.to/embed/tv/$id/$season/$episode',
+          ),
+          StreamServer(
             id: list.length + 5,
-            name: 'Server ${list.length + 5} (2Embed VIP)',
-            quality: '720p',
-            url: 'https://www.2embed.skin/embedtv/$id&s=$season&e=$episode',
+            name: 'Server ${list.length + 5} (EmbedSu Ultra)',
+            quality: '1080p HD',
+            url: 'https://embed.su/embed/tv/$id/$season/$episode',
           ),
           StreamServer(
             id: list.length + 6,
-            name: 'Server ${list.length + 6} (VidSrc RIP Direct)',
-            quality: '1080p HD',
-            url: 'https://vidsrc.rip/embed/tv/$id/$season/$episode',
+            name: 'Server ${list.length + 6} (2Embed Pro)',
+            quality: '720p',
+            url: 'https://www.2embed.cc/embedtv/$id&s=$season&e=$episode',
           ),
           StreamServer(
             id: list.length + 7,
-            name: 'Server ${list.length + 7} (VidSrc Me Ultra)',
+            name: 'Server ${list.length + 7} (VidSrc RIP Direct)',
             quality: '1080p HD',
-            url: 'https://vidsrc.me/embed/tv?tmdb=$id&season=$season&episode=$episode',
+            url: 'https://vidsrc.rip/embed/tv/$id/$season/$episode',
           ),
         ]);
         return list;
@@ -495,9 +544,9 @@ class ApiService {
           ),
           StreamServer(
             id: list.length + 3,
-            name: 'Server ${list.length + 3} (MultiEmbed VIP - Multi-Audio)',
+            name: 'Server ${list.length + 3} (VidSrc To - Multi-Audio)',
             quality: '1080p HD',
-            url: 'https://multiembed.mov/?video_id=$id&tmdb=1&s=$season&e=$episode',
+            url: 'https://vidsrc.to/embed/tv/$id/$season/$episode',
           ),
           StreamServer(
             id: list.length + 4,
@@ -507,9 +556,9 @@ class ApiService {
           ),
           StreamServer(
             id: list.length + 5,
-            name: 'Server ${list.length + 5} (VidSrc Me Ultra - Hindi/Eng)',
+            name: 'Server ${list.length + 5} (EmbedSu Ultra - Hindi/Eng)',
             quality: '1080p HD',
-            url: 'https://vidsrc.me/embed/tv?tmdb=$id&season=$season&episode=$episode',
+            url: 'https://embed.su/embed/tv/$id/$season/$episode',
           ),
           StreamServer(
             id: list.length + 6,
@@ -519,9 +568,9 @@ class ApiService {
           ),
           StreamServer(
             id: list.length + 7,
-            name: 'Server ${list.length + 7} (2Embed VIP)',
+            name: 'Server ${list.length + 7} (2Embed Pro)',
             quality: '720p',
-            url: 'https://www.2embed.skin/embedtv/$id&s=$season&e=$episode',
+            url: 'https://www.2embed.cc/embedtv/$id&s=$season&e=$episode',
           ),
         ]);
         return list;
@@ -542,9 +591,9 @@ class ApiService {
         ),
         StreamServer(
           id: list.length + 3,
-          name: 'Server ${list.length + 3} (MultiEmbed VIP - Multi-Source)',
+          name: 'Server ${list.length + 3} (VidSrc To HD)',
           quality: '1080p HD',
-          url: 'https://multiembed.mov/?video_id=$id&tmdb=1&s=$season&e=$episode',
+          url: 'https://vidsrc.to/embed/tv/$id/$season/$episode',
         ),
         StreamServer(
           id: list.length + 4,
@@ -554,9 +603,9 @@ class ApiService {
         ),
         StreamServer(
           id: list.length + 5,
-          name: 'Server ${list.length + 5} (2Embed VIP)',
-          quality: '720p',
-          url: 'https://www.2embed.skin/embedtv/$id&s=$season&e=$episode',
+          name: 'Server ${list.length + 5} (EmbedSu Ultra)',
+          quality: '1080p HD',
+          url: 'https://embed.su/embed/tv/$id/$season/$episode',
         ),
         StreamServer(
           id: list.length + 6,
@@ -566,9 +615,9 @@ class ApiService {
         ),
         StreamServer(
           id: list.length + 7,
-          name: 'Server ${list.length + 7} (VidSrc Me Ultra)',
-          quality: '1080p HD',
-          url: 'https://vidsrc.me/embed/tv?tmdb=$id&season=$season&episode=$episode',
+          name: 'Server ${list.length + 7} (2Embed Pro)',
+          quality: '720p',
+          url: 'https://www.2embed.cc/embedtv/$id&s=$season&e=$episode',
         ),
       ]);
       return list;
@@ -578,21 +627,21 @@ class ApiService {
         list.addAll([
           StreamServer(
             id: list.length + 1,
-            name: 'Server ${list.length + 1} (MultiEmbed VIP - Asian Cinema)',
-            quality: '1080p HD',
-            url: 'https://multiembed.mov/?video_id=$id&tmdb=1',
-          ),
-          StreamServer(
-            id: list.length + 2,
-            name: 'Server ${list.length + 2} (AutoEmbed Pro - Fast Urdu)',
+            name: 'Server ${list.length + 1} (AutoEmbed Pro - Fast Urdu)',
             quality: '1080p HD',
             url: 'https://autoembed.to/movie/tmdb/$id',
           ),
           StreamServer(
-            id: list.length + 3,
-            name: 'Server ${list.length + 3} (VidLink Pro HLS)',
+            id: list.length + 2,
+            name: 'Server ${list.length + 2} (VidLink Pro HLS)',
             quality: '1080p HD',
             url: 'https://vidlink.pro/movie/$id?primaryColor=e50914',
+          ),
+          StreamServer(
+            id: list.length + 3,
+            name: 'Server ${list.length + 3} (VidSrc To HD)',
+            quality: '1080p HD',
+            url: 'https://vidsrc.to/embed/movie/$id',
           ),
           StreamServer(
             id: list.length + 4,
@@ -602,9 +651,9 @@ class ApiService {
           ),
           StreamServer(
             id: list.length + 5,
-            name: 'Server ${list.length + 5} (2Embed VIP)',
-            quality: '720p',
-            url: 'https://www.2embed.skin/embed/$id',
+            name: 'Server ${list.length + 5} (EmbedSu Ultra)',
+            quality: '1080p HD',
+            url: 'https://embed.su/embed/movie/$id',
           ),
           StreamServer(
             id: list.length + 6,
@@ -614,9 +663,9 @@ class ApiService {
           ),
           StreamServer(
             id: list.length + 7,
-            name: 'Server ${list.length + 7} (VidSrc Me Ultra)',
-            quality: '1080p HD',
-            url: 'https://vidsrc.me/embed/movie?tmdb=$id',
+            name: 'Server ${list.length + 7} (2Embed Pro)',
+            quality: '720p',
+            url: 'https://www.2embed.cc/embed/$id',
           ),
         ]);
         return list;
@@ -638,9 +687,9 @@ class ApiService {
           ),
           StreamServer(
             id: list.length + 3,
-            name: 'Server ${list.length + 3} (MultiEmbed VIP - Multi-Audio)',
+            name: 'Server ${list.length + 3} (VidSrc To - Multi-Audio)',
             quality: '1080p HD',
-            url: 'https://multiembed.mov/?video_id=$id&tmdb=1',
+            url: 'https://vidsrc.to/embed/movie/$id',
           ),
           StreamServer(
             id: list.length + 4,
@@ -650,9 +699,9 @@ class ApiService {
           ),
           StreamServer(
             id: list.length + 5,
-            name: 'Server ${list.length + 5} (VidSrc Me Ultra - Hindi/Eng)',
+            name: 'Server ${list.length + 5} (EmbedSu Ultra - Hindi/Eng)',
             quality: '1080p HD',
-            url: 'https://vidsrc.me/embed/movie?tmdb=$id',
+            url: 'https://embed.su/embed/movie/$id',
           ),
           StreamServer(
             id: list.length + 6,
@@ -662,9 +711,9 @@ class ApiService {
           ),
           StreamServer(
             id: list.length + 7,
-            name: 'Server ${list.length + 7} (2Embed VIP)',
+            name: 'Server ${list.length + 7} (2Embed Pro)',
             quality: '720p',
-            url: 'https://www.2embed.skin/embed/$id',
+            url: 'https://www.2embed.cc/embed/$id',
           ),
         ]);
         return list;
@@ -685,9 +734,9 @@ class ApiService {
         ),
         StreamServer(
           id: list.length + 3,
-          name: 'Server ${list.length + 3} (MultiEmbed VIP - Multi-Source)',
+          name: 'Server ${list.length + 3} (VidSrc To HD)',
           quality: '1080p HD',
-          url: 'https://multiembed.mov/?video_id=$id&tmdb=1',
+          url: 'https://vidsrc.to/embed/movie/$id',
         ),
         StreamServer(
           id: list.length + 4,
@@ -697,9 +746,9 @@ class ApiService {
         ),
         StreamServer(
           id: list.length + 5,
-          name: 'Server ${list.length + 5} (2Embed VIP)',
-          quality: '720p',
-          url: 'https://www.2embed.skin/embed/$id',
+          name: 'Server ${list.length + 5} (EmbedSu Ultra)',
+          quality: '1080p HD',
+          url: 'https://embed.su/embed/movie/$id',
         ),
         StreamServer(
           id: list.length + 6,
@@ -709,9 +758,9 @@ class ApiService {
         ),
         StreamServer(
           id: list.length + 7,
-          name: 'Server ${list.length + 7} (VidSrc Me Ultra)',
-          quality: '1080p HD',
-          url: 'https://vidsrc.me/embed/movie?tmdb=$id',
+          name: 'Server ${list.length + 7} (2Embed Pro)',
+          quality: '720p',
+          url: 'https://www.2embed.cc/embed/$id',
         ),
       ]);
       return list;

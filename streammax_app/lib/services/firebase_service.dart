@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:firebase_analytics/firebase_analytics.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'update_service.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
@@ -36,11 +38,11 @@ class FirebaseService {
       _isInitialized = true;
       debugPrint('[FirebaseService] Firebase initialized successfully');
 
-      // 2. Setup Firebase Analytics
+      // 2. Setup Firebase Analytics immediately (must complete before runApp attaches observer)
       await _setupAnalytics();
 
-      // 3. Setup Cloud Messaging (FCM)
-      await _setupMessaging();
+      // 3. Setup Cloud Messaging (FCM) in background so notification prompt / topic subscribe never stalls launch
+      unawaited(_setupMessaging());
     } catch (e) {
       debugPrint('[FirebaseService] Initialization notice: $e');
       // Non-blocking: App proceeds even if Firebase is unavailable offline
@@ -67,14 +69,20 @@ class FirebaseService {
       await _analytics?.setUserId(id: persistentUserId);
 
       // Set global User Properties
-      await _analytics?.setUserProperty(name: 'app_version', value: '1.0.4');
-      await _analytics?.setUserProperty(name: 'version_code', value: '5');
+      await _analytics?.setUserProperty(
+        name: 'app_version',
+        value: UpdateService.currentVersion,
+      );
+      await _analytics?.setUserProperty(
+        name: 'version_code',
+        value: UpdateService.currentVersionCode.toString(),
+      );
       await _analytics?.setUserProperty(name: 'install_source', value: 'website_apk');
 
       // Set Default Event Parameters across all logged events
       await _analytics?.setDefaultEventParameters({
-        'app_version': '1.0.4',
-        'version_code': 5,
+        'app_version': UpdateService.currentVersion,
+        'version_code': UpdateService.currentVersionCode,
         'user_id': persistentUserId,
       });
 
@@ -122,6 +130,30 @@ class FirebaseService {
           'server_name': server,
         },
       );
+    } catch (_) {}
+  }
+
+  Future<void> logSearch(String searchTerm) async {
+    try {
+      await _analytics?.logSearch(searchTerm: searchTerm);
+    } catch (_) {}
+  }
+
+  Future<void> logDownloadStart({required String title, required String id}) async {
+    try {
+      await _analytics?.logEvent(
+        name: 'download_start',
+        parameters: {
+          'movie_title': title,
+          'movie_id': id,
+        },
+      );
+    } catch (_) {}
+  }
+
+  Future<void> logEvent(String name, {Map<String, Object>? parameters}) async {
+    try {
+      await _analytics?.logEvent(name: name, parameters: parameters);
     } catch (_) {}
   }
 

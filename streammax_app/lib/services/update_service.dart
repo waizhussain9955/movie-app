@@ -47,8 +47,8 @@ class UpdateService {
   factory UpdateService() => _instance;
   UpdateService._internal();
 
-  static const String currentVersion = '1.0.4';
-  static const int currentVersionCode = 5;
+  static const String currentVersion = '1.0.5';
+  static const int currentVersionCode = 6;
 
   static const MethodChannel _channel = MethodChannel('com.waiz.streammax/updater');
 
@@ -148,6 +148,7 @@ class _UpdateDialogWidgetState extends State<UpdateDialogWidget> {
       _downloadStatus = 'Downloading update...';
     });
 
+    http.Client? client;
     try {
       final tempDir = await getTemporaryDirectory();
       final targetFile = File('${tempDir.path}/StreamMax_v${widget.info.versionName}.apk');
@@ -156,11 +157,11 @@ class _UpdateDialogWidgetState extends State<UpdateDialogWidget> {
         targetFile.deleteSync();
       }
 
-      final client = http.Client();
+      client = http.Client();
       final request = http.Request('GET', Uri.parse(widget.info.apkUrl));
-      final response = await client.send(request);
+      final response = await client.send(request).timeout(const Duration(seconds: 25));
 
-      if (response.statusCode != 200) {
+      if (response.statusCode != 200 && response.statusCode != 206) {
         throw Exception('Server error: ${response.statusCode}');
       }
 
@@ -178,7 +179,7 @@ class _UpdateDialogWidgetState extends State<UpdateDialogWidget> {
 
         final now = DateTime.now();
         final diff = now.difference(lastTime).inMilliseconds;
-        if (diff > 500) {
+        if (diff > 500 && mounted) {
           final speedMb = (bytesSinceLast / (diff / 1000)) / (1024 * 1024);
           setState(() {
             _progress = totalBytes > 0 ? (receivedBytes / totalBytes) : 0.0;
@@ -197,6 +198,12 @@ class _UpdateDialogWidgetState extends State<UpdateDialogWidget> {
       await sink.flush();
       await sink.close();
 
+      if (receivedBytes <= 0 || (totalBytes > 0 && receivedBytes != totalBytes)) {
+        if (targetFile.existsSync()) targetFile.deleteSync();
+        throw Exception('Incomplete update package downloaded.');
+      }
+
+      if (!mounted) return;
       setState(() {
         _isDownloading = false;
         _progress = 1.0;
@@ -219,6 +226,8 @@ class _UpdateDialogWidgetState extends State<UpdateDialogWidget> {
           ),
         );
       }
+    } finally {
+      client?.close();
     }
   }
 

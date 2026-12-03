@@ -36,6 +36,27 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Restore Release Keystore from GitHub Secrets
+        working-directory: streammax_app/android
+        env:
+          STREAMMAX_KEYSTORE_BASE64: ${{ secrets.STREAMMAX_KEYSTORE_BASE64 }}
+          STREAMMAX_STORE_PASSWORD: ${{ secrets.STREAMMAX_STORE_PASSWORD }}
+          STREAMMAX_KEY_PASSWORD: ${{ secrets.STREAMMAX_KEY_PASSWORD }}
+          STREAMMAX_KEY_ALIAS: ${{ secrets.STREAMMAX_KEY_ALIAS }}
+        run: |
+          if [ -n "$STREAMMAX_KEYSTORE_BASE64" ]; then
+            echo "$STREAMMAX_KEYSTORE_BASE64" | base64 --decode > app/streammax-release.jks
+            cat <<EOF > key.properties
+          storePassword=$STREAMMAX_STORE_PASSWORD
+          keyPassword=$STREAMMAX_KEY_PASSWORD
+          keyAlias=$STREAMMAX_KEY_ALIAS
+          storeFile=streammax-release.jks
+          EOF
+          else
+            echo "::error::STREAMMAX_KEYSTORE_BASE64 secret is missing; refusing to publish unsigned APK."
+            exit 1
+          fi
+
       - name: Install Dependencies
         working-directory: streammax_app
         run: flutter pub get
@@ -45,11 +66,18 @@ jobs:
         env:
           JAVA_OPTS: "-Xmx4g"
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4g -Dorg.gradle.daemon=false"
+          STREAMMAX_STORE_PASSWORD: ${{ secrets.STREAMMAX_STORE_PASSWORD }}
+          STREAMMAX_KEY_PASSWORD: ${{ secrets.STREAMMAX_KEY_PASSWORD }}
+          STREAMMAX_KEY_ALIAS: ${{ secrets.STREAMMAX_KEY_ALIAS }}
+          STREAMMAX_STORE_FILE: streammax-release.jks
         run: flutter build apk --release --android-skip-build-dependency-validation
 
-      - name: Prepare Release Asset
+      - name: Prepare Release Asset & Compute Actual Size
         run: |
           cp streammax_app/build/app/outputs/flutter-apk/app-release.apk StreamMax.apk
+          SIZE_BYTES=$(stat -c%s StreamMax.apk)
+          SIZE_MB=$(python3 -c "print(f'{$SIZE_BYTES / (1024*1024):.1f}')")
+          echo "APK_SIZE_MB=$SIZE_MB" >> $GITHUB_ENV
           ls -lh StreamMax.apk
 
       - name: Create GitHub Release

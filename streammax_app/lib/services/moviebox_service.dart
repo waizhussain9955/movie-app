@@ -2,8 +2,32 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+class MovieBoxStreamMatch {
+  final String streamUrl;
+  final String qualityLabel;
+  final String? sizeLabel;
+  final bool isHindiDubConfirmed;
+
+  const MovieBoxStreamMatch({
+    required this.streamUrl,
+    required this.qualityLabel,
+    this.sizeLabel,
+    this.isHindiDubConfirmed = false,
+  });
+}
+
 class MovieBoxService {
   static final Map<String, String> _streamCache = {};
+  static String? _cachedToken;
+  static DateTime? _tokenFetchedAt;
+
+  static const Map<String, String> _baseHeaders = {
+    'Origin': 'https://movie-box.co',
+    'Referer': 'https://movie-box.co/',
+    'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept': 'application/json, text/plain, */*',
+  };
 
   // Known MovieBox mapping for top global series & movies
   static final Map<int, Map<String, String>> _knownHindiDubs = {
@@ -38,81 +62,461 @@ class MovieBoxService {
     },
   };
 
-  /// Resolve MovieBox direct Hindi stream (.mp4) with clean 720p/1080p audio and zero warning clips
+  static Future<void> warmUp() async {
+    try {
+      await _getAuthHeaders();
+    } catch (_) {}
+  }
+
+  static Future<Map<String, String>> _getAuthHeaders() async {
+    final now = DateTime.now();
+    if (_cachedToken == null ||
+        _tokenFetchedAt == null ||
+        now.difference(_tokenFetchedAt!).inMinutes >= 20) {
+      try {
+        final tokenRes = await http
+            .get(
+              Uri.parse(
+                'https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/everyone-search',
+              ),
+              headers: _baseHeaders,
+            )
+            .timeout(const Duration(seconds: 6));
+        final xUser = tokenRes.headers['x-user'];
+        if (xUser != null && xUser.isNotEmpty) {
+          final parsed = json.decode(xUser) as Map<String, dynamic>;
+          final tok = parsed['token']?.toString();
+          if (tok != null && tok.isNotEmpty) {
+            _cachedToken = tok;
+            _tokenFetchedAt = now;
+          }
+        }
+      } catch (e) {
+        debugPrint('[MovieBox] Token fetch notice: $e');
+      }
+    }
+
+    return {
+      ..._baseHeaders,
+      if (_cachedToken != null) 'Authorization': 'Bearer $_cachedToken',
+      'Content-Type': 'application/json',
+      'X-Client-Info': json.encode({'timezone': 'Asia/Karachi'}),
+      'X-No-High-Risk-Restrict': '0',
+      'X-Request-Lang': 'en',
+    };
+  }
+
+  static String _normalizeTitle(String raw) => raw
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^\w\s]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  static const List<String> _noiseClipKeywords = [
+    'lyric video',
+    'video song',
+    'full song',
+    'official trailer',
+    'official teaser',
+    'teaser',
+    'trailer',
+    'jukebox',
+    'bgm',
+    'promo',
+  ];
+
+  /// Ranks MovieBox search items against [title], optional [year], and [isTv].
+  /// Excludes unrelated titles, lyric videos, and trailers.
+  static List<Map<String, dynamic>> rankSearchItems(
+    List<dynamic> rawItems, {
+    required String title,
+    String? year,
+    bool isTv = false,
+    bool preferHindi = false,
+  }) {
+    final queryClean = _normalizeTitle(title);
+    if (queryClean.isEmpty) return [];
+    final queryWords =
+        queryClean.split(' ').where((w) => w.isNotEmpty).toList();
+    final targetYear = year != null && year.length >= 4
+        ? int.tryParse(year.substring(0, 4))
+        : null;
+
+    final scored = <(Map<String, dynamic> item, int score)>[];
+    for (final raw in rawItems) {
+      if (raw is! Map) continue;
+      final item = Map<String, dynamic>.from(raw);
+      final candTitle = (item['title'] ?? '').toString();
+      final candLower = candTitle.toLowerCase();
+      if (_noiseClipKeywords.any((kw) => candLower.contains(kw)) &&
+          !queryClean.contains('song') &&
+          !queryClean.contains('trailer')) {
+        continue;
+      }
+
+      // Strip trailing [Hindi], [Tamil], etc. for fair base-title scoring
+      final candNoTag = _normalizeTitle(
+        candTitle.replaceAll(RegExp(r'\[[^\]]*\]'), ' '),
+      );
+      final candClean = _normalizeTitle(candTitle);
+      if (candClean.isEmpty) continue;
+
+      final candWords = candClean.split(' ').where((w) => w.isNotEmpty).toSet();
+      var matches = 0;
+      for (final qw in queryWords) {
+        if (candWords.contains(qw) || candClean.contains(qw)) {
+          matches++;
+        }
+      }
+      final minNeeded = queryWords.length <= 2
+          ? queryWords.length
+          : (queryWords.length * 0.65).ceil();
+      if (matches < minNeeded) continue;
+
+      var score = matches * 20;
+      if (candClean == queryClean || candNoTag == queryClean) {
+        score += 80;
+      } else if (candClean.startsWith(queryClean) ||
+          candNoTag.startsWith(queryClean)) {
+        score += 50;
+      }
+
+      if (preferHindi &&
+          (candLower.contains('hindi') || candLower.contains('[hi]'))) {
+        score += 45;
+      }
+
+      final releaseStr = (item['releaseDate'] ?? '').toString();
+      final candYear = releaseStr.length >= 4
+          ? int.tryParse(releaseStr.substring(0, 4))
+          : null;
+      if (targetYear != null && candYear != null) {
+        if (candYear == targetYear) {
+          score += 50;
+        } else if ((candYear - targetYear).abs() <= 1) {
+          score += 20;
+        } else {
+          score -= 15;
+        }
+      }
+
+      final st = item['subjectType'];
+      if ((isTv && st == 2) || (!isTv && st == 1)) {
+        score += 15;
+      }
+      scored.add((item, score));
+    }
+
+    scored.sort((a, b) => b.$2.compareTo(a.$2));
+    return scored.map((e) => e.$1).toList();
+  }
+
+  /// Picks the best playable `.mp4` stream matching [preferredQuality].
+  static Map<String, dynamic>? pickBestMp4Stream(
+    List<dynamic> streams, {
+    String preferredQuality = '720p',
+  }) {
+    final valid = streams.whereType<Map>().map((s) => Map<String, dynamic>.from(s)).where((s) {
+      final url = (s['url'] ?? '').toString().toLowerCase();
+      final locked = s['vipLocked'] == true;
+      return url.startsWith('http') && !locked && (url.contains('.mp4') || (s['format'] ?? '').toString().toUpperCase() == 'MP4');
+    }).toList();
+
+    if (valid.isEmpty) return null;
+
+    final order = switch (preferredQuality) {
+      '1080p' || 'Auto' => ['1080', '720', '480', '360'],
+      '480p' => ['480', '720', '360', '1080'],
+      _ => ['720', '1080', '480', '360'],
+    };
+
+    for (final q in order) {
+      for (final s in valid) {
+        final resVal = (s['resolutions'] ?? s['resolution'] ?? '').toString();
+        if (resVal == q) return s;
+      }
+    }
+    return valid.first;
+  }
+
+  static String? _formatStreamSize(dynamic sizeRaw, String resLabel) {
+    final bytes = int.tryParse(sizeRaw?.toString() ?? '');
+    if (bytes == null || bytes <= 0) {
+      return resLabel.isNotEmpty ? '${resLabel}p MP4' : null;
+    }
+    final sizeText = bytes >= 1024 * 1024 * 1024
+        ? '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB'
+        : '${(bytes / (1024 * 1024)).toStringAsFixed(0)} MB';
+    return resLabel.isNotEmpty ? '${resLabel}p • $sizeText' : sizeText;
+  }
+
+  static Future<MovieBoxStreamMatch?> _fetchPlayForSubject({
+    required String subjectId,
+    required String detailPath,
+    required Map<String, String> authHeaders,
+    bool isTv = false,
+    int season = 1,
+    int episode = 1,
+    String preferredQuality = '720p',
+    bool isHindiDubConfirmed = false,
+  }) async {
+    final uri = isTv
+        ? Uri.parse(
+            'https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/play'
+            '?subjectId=$subjectId'
+            '&se=$season'
+            '&ep=$episode'
+            '&detailPath=$detailPath'
+            '&streamSignType=1',
+          )
+        : Uri.parse(
+            'https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/play'
+            '?subjectId=$subjectId'
+            '&detailPath=$detailPath'
+            '&streamSignType=1',
+          );
+
+    final referer = isTv
+        ? 'https://movie-box.co/movies/$detailPath?id=$subjectId&type=/movie/detail&detailSe=$season&detailEp=$episode&lang=hi'
+        : 'https://movie-box.co/movies/$detailPath?id=$subjectId&type=/movie/detail';
+
+    final res = await http
+        .get(
+          uri,
+          headers: {
+            ...authHeaders,
+            'Referer': referer,
+          },
+        )
+        .timeout(const Duration(seconds: 8));
+
+    if (res.statusCode != 200) return null;
+    final data = json.decode(res.body);
+    final rawStreams = data['data']?['streams'];
+    if (rawStreams is! List || rawStreams.isEmpty) return null;
+
+    final selected = pickBestMp4Stream(
+      rawStreams,
+      preferredQuality: preferredQuality,
+    );
+    if (selected == null || selected['url'] == null) return null;
+
+    final streamUrl = selected['url'].toString();
+    final resNum =
+        (selected['resolutions'] ?? selected['resolution'] ?? '').toString();
+    return MovieBoxStreamMatch(
+      streamUrl: '$streamUrl#referer=https://videodownloader.site/',
+      qualityLabel: resNum.isNotEmpty ? '${resNum}p' : 'HD MP4',
+      sizeLabel: _formatStreamSize(selected['size'], resNum),
+      isHindiDubConfirmed: isHindiDubConfirmed,
+    );
+  }
+
+  static Future<List<dynamic>> _searchKeyword(
+    String keyword,
+    Map<String, String> authHeaders,
+  ) async {
+    try {
+      final res = await http
+          .post(
+            Uri.parse(
+              'https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/search',
+            ),
+            headers: authHeaders,
+            body: utf8.encode(json.encode({
+              'keyword': keyword,
+              'page': 1,
+              'perPage': 10,
+              'subjectType': 0,
+            })),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return const [];
+      final parsed = json.decode(res.body);
+      return (parsed['data']?['items'] as List?) ?? const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Dynamically searches MovieBox by [title] (+ optional [year] & [tmdbId])
+  /// and resolves a direct downloadable `.mp4` URL with `Referer` suffix.
+  static Future<MovieBoxStreamMatch?> resolveDownloadStream({
+    required String title,
+    String? year,
+    int? tmdbId,
+    bool isTv = false,
+    int season = 1,
+    int episode = 1,
+    bool preferHindi = false,
+    bool requireConfirmedHindi = false,
+    String preferredQuality = '720p',
+  }) async {
+    try {
+      final authHeaders = await _getAuthHeaders();
+
+      // Fast path for pre-mapped popular multi-audio dubs
+      if (tmdbId != null && _knownHindiDubs.containsKey(tmdbId)) {
+        final info = _knownHindiDubs[tmdbId]!;
+        final knownMatch = await _fetchPlayForSubject(
+          subjectId: info['subjectId']!,
+          detailPath: info['detailPath']!,
+          authHeaders: authHeaders,
+          isTv: isTv,
+          season: season,
+          episode: episode,
+          preferredQuality: preferredQuality,
+          isHindiDubConfirmed: true,
+        );
+        if (knownMatch != null) return knownMatch;
+      }
+
+      final cleanQuery = title.split('(').first.split(':').first.trim();
+      if (cleanQuery.isEmpty) return null;
+
+      // When Hindi is preferred (e.g. South Indian Tamil/Telugu movies), search both
+      // "<title>" and "<title> Hindi" in parallel so dedicated "[Hindi]" entries also appear.
+      final searchFutures = <Future<List<dynamic>>>[
+        _searchKeyword(cleanQuery, authHeaders),
+        if (preferHindi && !cleanQuery.toLowerCase().contains('hindi'))
+          _searchKeyword('$cleanQuery Hindi', authHeaders),
+      ];
+      final batches = await Future.wait(searchFutures);
+
+      final seenIds = <String>{};
+      final combinedItems = <dynamic>[];
+      for (final batch in batches) {
+        for (final item in batch) {
+          if (item is Map) {
+            final sid = (item['subjectId'] ?? '').toString();
+            if (sid.isNotEmpty && seenIds.add(sid)) {
+              combinedItems.add(item);
+            }
+          }
+        }
+      }
+
+      final ranked = rankSearchItems(
+        combinedItems,
+        title: title,
+        year: year,
+        isTv: isTv,
+        preferHindi: preferHindi,
+      );
+
+      for (final item in ranked.take(3)) {
+        var subjectId = item['subjectId']?.toString();
+        var detailPath = item['detailPath']?.toString();
+        if (subjectId == null || detailPath == null) continue;
+
+        final itemTitleLower = (item['title'] ?? '').toString().toLowerCase();
+        var hindiConfirmed = itemTitleLower.contains('hindi');
+
+        if (preferHindi) {
+          try {
+            final detRes = await http
+                .get(
+                  Uri.parse(
+                    'https://h5-api.aoneroom.com/wefeed-h5api-bff/detail?detailPath=$detailPath',
+                  ),
+                  headers: authHeaders,
+                )
+                .timeout(const Duration(seconds: 5));
+            if (detRes.statusCode == 200) {
+              final detData = json.decode(detRes.body);
+              final dubs = detData['data']?['subject']?['dubs'] as List? ?? [];
+              for (final d in dubs) {
+                final lanCode =
+                    (d['lanCode'] ?? '').toString().toLowerCase().trim();
+                final lanName =
+                    (d['lanName'] ?? '').toString().toLowerCase();
+                if (lanCode == 'hi' ||
+                    lanCode == 'ur' ||
+                    lanName.contains('hindi') ||
+                    lanName.contains('urdu')) {
+                  subjectId = d['subjectId']?.toString() ?? subjectId;
+                  detailPath = d['detailPath']?.toString() ?? detailPath;
+                  hindiConfirmed = true;
+                  break;
+                }
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (requireConfirmedHindi && !hindiConfirmed) {
+          continue;
+        }
+
+        final match = await _fetchPlayForSubject(
+          subjectId: subjectId!,
+          detailPath: detailPath!,
+          authHeaders: authHeaders,
+          isTv: isTv,
+          season: season,
+          episode: episode,
+          preferredQuality: preferredQuality,
+          isHindiDubConfirmed: hindiConfirmed,
+        );
+        if (match != null) return match;
+      }
+    } catch (e) {
+      debugPrint('[MovieBox] Dynamic resolve error ($title): $e');
+    }
+    return null;
+  }
+
+  /// Resolve MovieBox direct Hindi stream (.mp4) with clean 720p/1080p audio
   static Future<String?> getHindiStream({
     required int tmdbId,
     bool isTv = false,
     int season = 1,
     int episode = 1,
+    String? title,
+    String? year,
   }) async {
-    final cacheKey = '${tmdbId}_${isTv}_${season}_$episode';
+    final cacheKey = '${tmdbId}_${isTv}_${season}_${episode}_${title ?? ''}';
     if (_streamCache.containsKey(cacheKey)) {
       return _streamCache[cacheKey];
     }
 
     final info = _knownHindiDubs[tmdbId];
-    if (info == null) return null;
-
-    final subjectId = info['subjectId'];
-    final detailPath = info['detailPath'];
-
-    try {
-      final uri = isTv
-          ? Uri.parse(
-              'https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/play'
-              '?subjectId=$subjectId'
-              '&se=$season'
-              '&ep=$episode'
-              '&detailPath=$detailPath'
-              '&streamSignType=1',
-            )
-          : Uri.parse(
-              'https://h5-api.aoneroom.com/wefeed-h5api-bff/subject/play'
-              '?subjectId=$subjectId'
-              '&detailPath=$detailPath'
-              '&streamSignType=1',
-            );
-
-      final referer = isTv
-          ? 'https://movie-box.co/movies/$detailPath?id=$subjectId&type=/movie/detail&detailSe=$season&detailEp=$episode&lang=hi'
-          : 'https://movie-box.co/movies/$detailPath?id=$subjectId&type=/movie/detail';
-
-      final res = await http.get(
-        uri,
-        headers: {
-          'Origin': 'https://movie-box.co',
-          'Referer': referer,
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          'Accept': 'application/json, text/plain, */*',
-        },
-      ).timeout(const Duration(seconds: 12));
-
-      if (res.statusCode == 200) {
-        final data = json.decode(res.body);
-        if (data['data'] != null && data['data']['streams'] is List) {
-          final streams = data['data']['streams'] as List;
-          // Prefer 720p or 1080p, then fall back to whatever is available
-          Map<String, dynamic>? selectedStream;
-          for (final s in streams) {
-            final resNum = s['resolutions'] ?? s['resolution'];
-            if (resNum == 720 || resNum == '720' || resNum == 1080 || resNum == '1080') {
-              selectedStream = s as Map<String, dynamic>;
-              break;
-            }
-          }
-          selectedStream ??= (streams.isNotEmpty ? streams.first as Map<String, dynamic> : null);
-
-          if (selectedStream != null && selectedStream['url'] != null) {
-            final streamUrl = selectedStream['url'].toString();
-            final finalUrl = '$streamUrl#referer=https://videodownloader.site/';
-            _streamCache[cacheKey] = finalUrl;
-            debugPrint('🎉 [MovieBox] Found 100% clean Hindi Dubbed stream: $finalUrl');
-            return finalUrl;
-          }
+    if (info != null) {
+      try {
+        final authHeaders = await _getAuthHeaders();
+        final knownMatch = await _fetchPlayForSubject(
+          subjectId: info['subjectId']!,
+          detailPath: info['detailPath']!,
+          authHeaders: authHeaders,
+          isTv: isTv,
+          season: season,
+          episode: episode,
+          isHindiDubConfirmed: true,
+        );
+        if (knownMatch != null) {
+          _streamCache[cacheKey] = knownMatch.streamUrl;
+          return knownMatch.streamUrl;
         }
+      } catch (e) {
+        debugPrint('[MovieBox] Known stream error: $e');
       }
-    } catch (e) {
-      debugPrint('⚠️ [MovieBox] Stream error: $e');
+    }
+
+    if (title != null && title.trim().isNotEmpty) {
+      final dynamicMatch = await resolveDownloadStream(
+        title: title,
+        year: year,
+        tmdbId: tmdbId,
+        isTv: isTv,
+        season: season,
+        episode: episode,
+        preferHindi: true,
+        requireConfirmedHindi: true,
+      );
+      if (dynamicMatch != null) {
+        _streamCache[cacheKey] = dynamicMatch.streamUrl;
+        return dynamicMatch.streamUrl;
+      }
     }
     return null;
   }

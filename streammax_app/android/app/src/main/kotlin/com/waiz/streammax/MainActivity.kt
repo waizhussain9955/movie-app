@@ -1,12 +1,15 @@
-package com.example.streammax_app
+package com.waiz.streammax
 
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.view.KeyEvent
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -18,6 +21,8 @@ import kotlin.math.roundToInt
 class MainActivity : FlutterActivity() {
     private val UPDATER_CHANNEL = "com.waiz.streammax/updater"
     private val AUDIO_CHANNEL = "com.waiz.streammax/audio"
+    private val NETWORK_CHANNEL = "com.waiz.streammax/network"
+    private val STORAGE_CHANNEL = "com.waiz.streammax/storage"
 
     private var audioChannel: MethodChannel? = null
     private var interceptVolumeKeys = false
@@ -90,6 +95,47 @@ class MainActivity : FlutterActivity() {
         }
 
         registerVolumeReceiver()
+
+        // 3. Network & Cast channel (Wi-Fi check + native Cast settings)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NETWORK_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isWifiConnected" -> {
+                    val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    val net = cm?.activeNetwork
+                    val caps = if (net != null) cm.getNetworkCapabilities(net) else null
+                    val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+                    result.success(isWifi)
+                }
+                "openCastSettings" -> {
+                    try {
+                        val intent = Intent(android.provider.Settings.ACTION_CAST_SETTINGS).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 4. Storage capacity channel (Scoped internal storage free bytes)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STORAGE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAvailableBytes" -> {
+                    try {
+                        val stat = StatFs(filesDir.absolutePath)
+                        result.success(stat.availableBytes)
+                    } catch (e: Exception) {
+                        result.success(null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun registerVolumeReceiver() {

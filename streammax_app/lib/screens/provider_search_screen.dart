@@ -313,24 +313,61 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
             ),
           ),
         ),
-        onTap: () {
+        onTap: () async {
           if (isWatch) {
             _openLinkInPlayer(link, listing);
           } else {
+            final messenger = ScaffoldMessenger.of(context);
             Navigator.pop(context);
+            messenger.showSnackBar(
+              const SnackBar(
+                content: Text('Resolving direct download link...'),
+                backgroundColor: Color(0xFF131720),
+                duration: Duration(seconds: 2),
+              ),
+            );
             final movie = widget.movie ?? _fallbackMovie(listing);
-            DownloadService().startDownload(
+            final result = await DownloadService().startDownload(
               movie,
               downloadUrl: link.url,
               customTitle: '${listing.title} (${link.label})',
             );
-            ScaffoldMessenger.of(context).showSnackBar(
+            if (!mounted) return;
+            messenger.hideCurrentSnackBar();
+            messenger.showSnackBar(
               SnackBar(
-                content: Text(
-                  '⬇️ Downloading "${listing.title}" directly to "Downloads" tab!',
-                ),
-                backgroundColor: const Color(0xFFE50914),
+                content: Text(result.message),
+                backgroundColor: result.isOk
+                    ? const Color(0xFF131720)
+                    : const Color(0xFFE50914),
                 duration: const Duration(seconds: 4),
+                action: result.outcome == DownloadOutcome.noSourceAvailable
+                    ? SnackBarAction(
+                        label: 'Open Host',
+                        textColor: Colors.amber,
+                        onPressed: () {
+                          final providerServer = StreamServer(
+                            id: 9001,
+                            name: '${listing.providerName} Download',
+                            quality: 'Provider',
+                            url: link.url,
+                          );
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => PlayerScreen(
+                                movie: movie,
+                                servers: [
+                                  providerServer,
+                                  ...?widget.movie?.servers,
+                                ],
+                                initialHindiAudio: true,
+                              ),
+                            ),
+                          );
+                        },
+                      )
+                    : null,
               ),
             );
           }

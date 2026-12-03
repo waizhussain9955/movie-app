@@ -80,19 +80,22 @@ void main() {
     expect(oldMovie.isUpcoming, isFalse);
   });
 
-  test('ApiService generateServers generates 6 distinct mirrors for Movie and TV', () {
-    // Movie check
+  test('ApiService generateServers generates 7 live mirrors for Movie and TV', () {
+    // Movie check (Fight Club - TMDB 550)
     final movieServers = ApiService.generateServers(550, isTv: false);
-    expect(movieServers.length, 6);
+    expect(movieServers.length, 7);
     expect(movieServers.first.url, contains('vidlink.pro/movie/550'));
-    expect(movieServers[1].url, contains('vidsrc.to/embed/movie/550'));
+    expect(movieServers[1].url, contains('autoembed.to/movie/tmdb/550'));
+    expect(movieServers[2].url, contains('vidsrc.to/embed/movie/550'));
+    expect(movieServers.any((s) => s.url.contains('2embed.skin')), isFalse);
+    expect(movieServers.any((s) => s.url.contains('2embed.cc')), isTrue);
 
     // TV check (Game of Thrones S1 E1)
     final tvServers = ApiService.generateServers(1399, isTv: true, season: 1, episode: 1);
-    expect(tvServers.length, 6);
+    expect(tvServers.length, 7);
     expect(tvServers.first.url, contains('vidlink.pro/tv/1399/1/1'));
-    expect(tvServers[1].url, contains('vidsrc.to/embed/tv/1399/1/1'));
-    expect(tvServers[2].url, contains('vidsrc.sh/embed/tv?tmdb=1399&season=1&episode=1'));
+    expect(tvServers[1].url, contains('autoembed.to/tv/tmdb/1399-1-1'));
+    expect(tvServers[2].url, contains('vidsrc.to/embed/tv/1399/1/1'));
   });
 
   test('DownloadItem persistent JSON round-trip serialization test', () {
@@ -140,14 +143,14 @@ void main() {
     );
     expect(englishMovie.isHindi, isFalse);
 
-    // Verify Hindi servers generation
+    // Verify Hindi servers generation (7 base live mirrors)
     final hindiServers = ApiService.generateServers(299534, isTv: false, isHindiAudio: true);
-    expect(hindiServers.length, 6);
+    expect(hindiServers.length, 7);
     expect(hindiServers.first.name, contains('VidLink'));
     expect(hindiServers.first.url, contains('vidlink.pro/movie/299534'));
-    expect(hindiServers[1].name, contains('VidSrc'));
+    expect(hindiServers[1].name, contains('AutoEmbed'));
 
-    // Verify NetMirror VIP Server 1 injection
+    // Verify NetMirror VIP Server 1 injection (+ 7 mirrors = 8)
     const testM3u8 = 'https://tv.imgcdn.kim/newtv/hls/nf/80205342.m3u8';
     final netMirrorServers = ApiService.generateServers(
       71446,
@@ -157,7 +160,31 @@ void main() {
       isHindiAudio: true,
       netMirrorStreamUrl: testM3u8,
     );
+    expect(netMirrorServers.length, 8);
     expect(netMirrorServers.first.name, contains('NetMirror VIP'));
     expect(netMirrorServers.first.url, testM3u8);
+  });
+
+  test('Regression: Tum Bin (TMDB 64880) metadata and mirror generation', () {
+    final tumBin = Movie(
+      id: 64880,
+      title: 'Tum Bin',
+      rating: 7.5,
+      year: '2001',
+      releaseDate: '2001-06-25',
+      originalLanguage: 'hi',
+    );
+    expect(tumBin.isHindi, isTrue);
+    expect(tumBin.isUpcoming, isFalse);
+
+    final servers = ApiService.generateServers(
+      tumBin.id,
+      isTv: false,
+      isHindiAudio: true,
+      originalLanguage: tumBin.originalLanguage,
+    );
+    expect(servers.length, 7);
+    expect(servers.first.url, contains('64880'));
+    expect(servers.any((s) => s.url.contains('2embed.skin')), isFalse);
   });
 }

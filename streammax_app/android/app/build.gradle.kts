@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -6,9 +9,15 @@ plugins {
     id("com.google.gms.google-services")
 }
 
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+}
+
 android {
-    namespace = "com.example.streammax_app"
-    compileSdk = 34
+    namespace = "com.waiz.streammax"
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -30,10 +39,17 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("streammax-release.jks")
-            storePassword = "streammax2026"
-            keyAlias = "streammax"
-            keyPassword = "streammax2026"
+            val storeFilePath = System.getenv("STREAMMAX_STORE_FILE")
+                ?: keystoreProperties.getProperty("storeFile")
+            if (!storeFilePath.isNullOrBlank()) {
+                storeFile = file(storeFilePath)
+            }
+            storePassword = System.getenv("STREAMMAX_STORE_PASSWORD")
+                ?: keystoreProperties.getProperty("storePassword")
+            keyAlias = System.getenv("STREAMMAX_KEY_ALIAS")
+                ?: keystoreProperties.getProperty("keyAlias")
+            keyPassword = System.getenv("STREAMMAX_KEY_PASSWORD")
+                ?: keystoreProperties.getProperty("keyPassword")
             enableV1Signing = true
             enableV2Signing = true
         }
@@ -41,7 +57,10 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            val hasReleaseKey = signingConfigs.getByName("release").storeFile?.exists() == true
+            if (hasReleaseKey) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 }

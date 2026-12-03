@@ -49,7 +49,7 @@ class _SearchScreenState extends State<SearchScreen> {
       });
       return;
     }
-    FirebaseService().analytics?.logSearch(searchTerm: raw);
+    FirebaseService().logSearch(raw);
 
     // 1. SMART QUERY CLEANER FOR "IN HINDI" / "DUBBED"
     // Strips trailing 'in hindi', 'hindi dubbed', etc. so TMDB can find the actual title!

@@ -8,44 +8,133 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/movie.dart';
 import '../providers/provider.dart';
 import 'firebase_service.dart';
+import 'moviebox_service.dart';
+import 'settings_service.dart';
+
+enum DownloadStatus {
+  resolving,
+  downloading,
+  paused,
+  completed,
+  failed,
+  cancelled,
+}
+
+enum DownloadOutcome {
+  started,
+  alreadyCompleted,
+  alreadyInProgress,
+  blockedWifiOnly,
+  insufficientStorage,
+  noSourceAvailable,
+  failed,
+}
+
+class DownloadResult {
+  final DownloadOutcome outcome;
+  final String message;
+
+  const DownloadResult({required this.outcome, required this.message});
+
+  bool get isOk =>
+      outcome == DownloadOutcome.started ||
+      outcome == DownloadOutcome.alreadyCompleted ||
+      outcome == DownloadOutcome.alreadyInProgress;
+}
 
 class DownloadItem {
   final Movie movie;
   double progress; // 0.0 to 1.0
   bool isCompleted;
+  DownloadStatus status;
   String speed;
   String size;
   String? localPath;
+  String? sourceUrl;
+  String? errorMessage;
+  int receivedBytes;
+  int totalBytes;
 
   DownloadItem({
     required this.movie,
     this.progress = 0.0,
     this.isCompleted = false,
-    this.speed = '3.5 MB/s',
-    this.size = '1.4 GB',
+    DownloadStatus? status,
+    this.speed = 'Preparing...',
+    this.size = 'Checking size...',
     this.localPath,
-  });
+    this.sourceUrl,
+    this.errorMessage,
+    this.receivedBytes = 0,
+    this.totalBytes = 0,
+  }) : status = status ??
+            (isCompleted ? DownloadStatus.completed : DownloadStatus.resolving);
+
+  bool get isFailed => status == DownloadStatus.failed;
+  bool get isPaused => status == DownloadStatus.paused;
+  bool get isActive =>
+      status == DownloadStatus.resolving || status == DownloadStatus.downloading;
 
   Map<String, dynamic> toJson() => {
-    'movie': movie.toJson(),
-    'progress': progress,
-    'isCompleted': isCompleted,
-    'speed': speed,
-    'size': size,
-    'localPath': localPath,
-  };
+        'movie': movie.toJson(),
+        'progress': progress,
+        'isCompleted': isCompleted,
+        'status': status.name,
+        'speed': speed,
+        'size': size,
+        'localPath': localPath,
+        'sourceUrl': sourceUrl,
+        'errorMessage': errorMessage,
+        'receivedBytes': receivedBytes,
+        'totalBytes': totalBytes,
+      };
 
   factory DownloadItem.fromJson(Map<String, dynamic> json) {
-    final isDone = json['isCompleted'] ?? true;
+    final isDone = json['isCompleted'] as bool? ?? false;
+    final statusName = json['status'] as String?;
+    DownloadStatus parsedStatus;
+    if (statusName != null) {
+      parsedStatus = DownloadStatus.values.firstWhere(
+        (s) => s.name == statusName,
+        orElse: () =>
+            isDone ? DownloadStatus.completed : DownloadStatus.failed,
+      );
+    } else {
+      parsedStatus = isDone ? DownloadStatus.completed : DownloadStatus.failed;
+    }
+
+    // If app restarted while a download was active, transition to paused/failed safely
+    if (parsedStatus == DownloadStatus.resolving ||
+        parsedStatus == DownloadStatus.downloading) {
+      parsedStatus = DownloadStatus.paused;
+    }
+
     return DownloadItem(
       movie: Movie.fromJson(json['movie'] as Map<String, dynamic>),
-      progress: isDone ? 1.0 : ((json['progress'] as num?)?.toDouble() ?? 1.0),
-      isCompleted: isDone,
-      speed: json['speed'] ?? 'Completed',
-      size: json['size'] ?? '1.4 GB',
+      progress: isDone
+          ? 1.0
+          : ((json['progress'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
+      isCompleted: isDone && parsedStatus == DownloadStatus.completed,
+      status: parsedStatus,
+      speed: json['speed'] ?? (isDone ? 'Completed' : 'Paused'),
+      size: json['size'] ?? 'Unknown',
       localPath: json['localPath'],
+      sourceUrl: json['sourceUrl'],
+      errorMessage: json['errorMessage'],
+      receivedBytes: (json['receivedBytes'] as num?)?.toInt() ?? 0,
+      totalBytes: (json['totalBytes'] as num?)?.toInt() ?? 0,
     );
   }
+}
+
+class _ActiveDownloadTask {
+  final http.Client client;
+  StreamSubscription<List<int>>? subscription;
+  IOSink? sink;
+  bool cancelRequested = false;
+  bool pauseRequested = false;
+
+  _ActiveDownloadTask(this.client);
 }
 
 class DownloadService {
@@ -53,25 +142,98 @@ class DownloadService {
   factory DownloadService() => _instance;
   DownloadService._internal();
 
-  final ValueNotifier<List<DownloadItem>> downloadsNotifier = ValueNotifier<List<DownloadItem>>([]);
+  static const String _storageKey = 'streammax_offline_downloads';
+  static const List<String> _embedHosts = [
+    'vidlink.pro',
+    'videasy.net',
+    'vidsrc.',
+    'autoembed.',
+    '2embed.',
+    'smashystream.',
+    'multiembed.mov',
+    'embed.su',
+    'streamingnow.mov',
+  ];
+
+  final ValueNotifier<List<DownloadItem>> downloadsNotifier =
+      ValueNotifier<List<DownloadItem>>([]);
   List<DownloadItem> get items => downloadsNotifier.value;
   bool _isInitialized = false;
 
-  /// Initialize and load saved downloads from local persistent storage
+  final Map<int, _ActiveDownloadTask> _activeTasks = {};
+
+  /// Optional directory override for deterministic unit testing without path_provider platform channel.
+  Directory? testDownloadDirectory;
+
+  Future<Directory> _getSaveDirectory() async {
+    if (testDownloadDirectory != null) {
+      if (!testDownloadDirectory!.existsSync()) {
+        await testDownloadDirectory!.create(recursive: true);
+      }
+      return testDownloadDirectory!;
+    }
+    final docsDir = await getApplicationDocumentsDirectory();
+    final saveDir = Directory('${docsDir.path}/streammax_downloads');
+    if (!saveDir.existsSync()) {
+      await saveDir.create(recursive: true);
+    }
+    return saveDir;
+  }
+
+  /// Validates whether [rawUrl] is a well-formed HTTP/HTTPS URL suitable for direct download checks.
+  static bool isValidHttpUrl(String? rawUrl) {
+    if (rawUrl == null) return false;
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    final scheme = uri.scheme.toLowerCase();
+    return (scheme == 'http' || scheme == 'https') && uri.host.isNotEmpty;
+  }
+
+  /// Returns true if [rawUrl] points to a known HTML embed iframe instead of a direct media file.
+  static bool isIframeEmbedUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    return _embedHosts.any((h) => host.contains(h));
+  }
+
+  /// Checks whether the HTTP status code and Content-Type indicate downloadable media (not an HTML error/redirect page).
+  static bool isValidMediaResponse(int statusCode, String? contentType) {
+    if (statusCode != 200 && statusCode != 206) return false;
+    if (contentType == null || contentType.trim().isEmpty) return true;
+    final ct = contentType.toLowerCase();
+    if (ct.contains('text/html') ||
+        ct.contains('application/xhtml') ||
+        ct.contains('application/json') ||
+        ct.contains('text/plain') ||
+        ct.contains('application/xml')) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Initialize and load saved downloads from local persistent storage.
   Future<void> init() async {
     if (_isInitialized) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedList = prefs.getStringList('streammax_offline_downloads') ?? [];
+      final savedList = prefs.getStringList(_storageKey) ?? [];
       final loadedItems = <DownloadItem>[];
 
       for (final raw in savedList) {
         try {
           final item = DownloadItem.fromJson(json.decode(raw));
-          // If marked completed, verify file exists or recover gracefully
-          if (item.localPath != null && File(item.localPath!).existsSync()) {
-            loadedItems.add(item);
-          } else if (item.isCompleted) {
+          if (item.isCompleted) {
+            // Verify completed file actually exists on disk with non-zero bytes
+            if (item.localPath != null &&
+                File(item.localPath!).existsSync() &&
+                File(item.localPath!).lengthSync() > 0) {
+              loadedItems.add(item);
+            }
+          } else if (item.status == DownloadStatus.paused ||
+              item.status == DownloadStatus.failed) {
             loadedItems.add(item);
           }
         } catch (_) {}
@@ -80,7 +242,7 @@ class DownloadService {
       downloadsNotifier.value = loadedItems;
       _isInitialized = true;
     } catch (e) {
-      debugPrint('Error loading persistent downloads: $e');
+      debugPrint('[DownloadService] Error loading persistent downloads: $e');
     }
   }
 
@@ -88,10 +250,14 @@ class DownloadService {
     try {
       final prefs = await SharedPreferences.getInstance();
       final list = items.map((i) => json.encode(i.toJson())).toList();
-      await prefs.setStringList('streammax_offline_downloads', list);
+      await prefs.setStringList(_storageKey, list);
     } catch (e) {
-      debugPrint('Error saving downloads: $e');
+      debugPrint('[DownloadService] Error saving downloads: $e');
     }
+  }
+
+  void _notify() {
+    downloadsNotifier.value = List.from(items);
   }
 
   static final Map<String, String> _webHeaders = {
@@ -100,315 +266,828 @@ class DownloadService {
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
   };
 
-  /// Resolves shorteners / host landing pages (hblinks, hubcdn, hubdrive, hubcloud)
-  /// into the real Cloudflare R2 / direct high-speed video download URL.
-  static Future<String?> resolveDirectMediaUrl(String pageUrl) async {
-    try {
-      // Direct media file already
-      if (pageUrl.contains('.r2.dev/') ||
-          pageUrl.endsWith('.mp4') ||
-          pageUrl.endsWith('.mkv')) {
-        return pageUrl;
-      }
-
-      final client = http.Client();
-
-      // Step 1: hblinks.lol/archives/...
-      if (pageUrl.contains('hblinks.')) {
-        final res = await client
-            .get(Uri.parse(pageUrl), headers: _webHeaders)
-            .timeout(const Duration(seconds: 12));
-        if (res.statusCode == 200) {
-          final hubcdnMatch = RegExp(r'href="(https://hubcdn\.club/file/[^"]+)"').firstMatch(res.body);
-          if (hubcdnMatch != null) {
-            final resolved = await resolveDirectMediaUrl(hubcdnMatch.group(1)!);
-            if (resolved != null) return resolved;
-          }
-          final hubdriveMatch = RegExp(r'href="(https://hubdrive\.blog/file/[^"]+)"').firstMatch(res.body);
-          if (hubdriveMatch != null) {
-            final resolved = await resolveDirectMediaUrl(hubdriveMatch.group(1)!);
-            if (resolved != null) return resolved;
-          }
-          final hubcloudMatch = RegExp(r'href="(https://hubcloud\.[^/]+/drive/[^"]+)"').firstMatch(res.body);
-          if (hubcloudMatch != null) {
-            final resolved = await resolveDirectMediaUrl(hubcloudMatch.group(1)!);
-            if (resolved != null) return resolved;
-          }
-        }
-      }
-
-      // Step 2: hubcdn.club/file/...
-      if (pageUrl.contains('hubcdn.club/file/')) {
-        final res = await client
-            .get(Uri.parse(pageUrl), headers: _webHeaders)
-            .timeout(const Duration(seconds: 12));
-        if (res.statusCode == 200) {
-          final base64Match = RegExp(r'inventoryidea\.com/\?r=([A-Za-z0-9+/=]+)').firstMatch(res.body);
-          if (base64Match != null) {
-            final decoded = utf8.decode(base64.decode(base64Match.group(1)!));
-            final uri = Uri.tryParse(decoded);
-            final link = uri?.queryParameters['link'];
-            if (link != null && link.startsWith('http')) {
-              return link;
-            }
-            if (decoded.startsWith('http')) return decoded;
-          }
-        }
-      }
-
-      // Step 3: hubdrive.blog/file/...
-      if (pageUrl.contains('hubdrive.blog/file/')) {
-        final res = await client
-            .get(Uri.parse(pageUrl), headers: _webHeaders)
-            .timeout(const Duration(seconds: 12));
-        if (res.statusCode == 200) {
-          final driveMatch = RegExp(r'href="(https://hubcloud\.[^/]+/drive/[^"]+)"').firstMatch(res.body);
-          if (driveMatch != null) {
-            final resolved = await resolveDirectMediaUrl(driveMatch.group(1)!);
-            if (resolved != null) return resolved;
-          }
-        }
-      }
-
-      // Step 4: hubcloud drive / download
-      if (pageUrl.contains('hubcloud.')) {
-        final res = await client
-            .get(Uri.parse(pageUrl), headers: _webHeaders)
-            .timeout(const Duration(seconds: 12));
-        if (res.statusCode == 200) {
-          final r2Match = RegExp(r'href="([^"]+\.r2\.dev/[^"]+)"').firstMatch(res.body);
-          if (r2Match != null) return r2Match.group(1)!;
-
-          final gamerMatch = RegExp(r'href="(https://gamerxyt\.com/hubcloud\.php[^"]+)"').firstMatch(res.body);
-          if (gamerMatch != null) {
-            final gamerRes = await client.get(Uri.parse(gamerMatch.group(1)!), headers: _webHeaders).timeout(const Duration(seconds: 10));
-            final finalR2 = RegExp(r'href="([^"]+\.r2\.dev/[^"]+)"').firstMatch(gamerRes.body);
-            if (finalR2 != null) return finalR2.group(1)!;
-          }
-        }
-      }
-
-      // Step 5: Direct dl link parameter
-      if (pageUrl.contains('/dl/?link=')) {
-        final uri = Uri.tryParse(pageUrl);
-        final link = uri?.queryParameters['link'];
-        if (link != null && link.isNotEmpty) return link;
-      }
-    } catch (_) {}
-    return null;
+  static bool _looksLikeDirectMediaUrl(String rawUrl) {
+    final clean = rawUrl.split('#').first.trim();
+    final uri = Uri.tryParse(clean);
+    if (uri == null) return false;
+    final pathLower = uri.path.toLowerCase();
+    final hostLower = uri.host.toLowerCase();
+    return pathLower.endsWith('.mp4') ||
+        pathLower.endsWith('.mkv') ||
+        pathLower.contains('/api/file/') ||
+        ((hostLower.endsWith('.r2.dev') || hostLower.endsWith('.workers.dev')) &&
+            !pathLower.endsWith('.html'));
   }
 
-  /// Start real persistent download
-  Future<void> startDownload(
-    Movie movie, {
-    String? downloadUrl,
-    String? customTitle,
-    String? customSize,
+  static Future<({String? directMediaUrl, String? htmlBody})>
+      _fetchHtmlOrMediaRedirect(
+    http.Client client,
+    Uri initialUri, {
+    String? referer,
   }) async {
-    // If already downloaded and file size is > 5MB, keep it
-    final existing = items.where((item) => item.movie.id == movie.id).firstOrNull;
-    if (existing != null) {
-      if (existing.isCompleted &&
-          existing.localPath != null &&
-          File(existing.localPath!).existsSync() &&
-          File(existing.localPath!).lengthSync() > 5000000) {
-        return;
+    var currentUri = initialUri;
+    for (var hop = 0; hop < 6; hop++) {
+      final req = http.Request('GET', currentUri)..followRedirects = false;
+      req.headers.addAll(_webHeaders);
+      if (referer != null && referer.isNotEmpty) {
+        req.headers['Referer'] = referer;
       }
-      // Clean up old stub/failed download to restart cleanly
-      await removeDownload(movie.id);
+
+      final res = await client.send(req).timeout(const Duration(seconds: 12));
+      if (res.statusCode >= 300 && res.statusCode < 400) {
+        final loc = res.headers['location'];
+        await res.stream.drain<void>().catchError((_) {});
+        if (loc == null || loc.isEmpty) return (directMediaUrl: null, htmlBody: null);
+        final nextUri = currentUri.resolve(loc);
+        if (_looksLikeDirectMediaUrl(nextUri.toString())) {
+          return (directMediaUrl: nextUri.toString(), htmlBody: null);
+        }
+        currentUri = nextUri;
+        continue;
+      }
+
+      if (res.statusCode != 200 && res.statusCode != 206) {
+        await res.stream.drain<void>().catchError((_) {});
+        return (directMediaUrl: null, htmlBody: null);
+      }
+
+      final ct = (res.headers['content-type'] ?? '').toLowerCase();
+      if (_looksLikeDirectMediaUrl(currentUri.toString()) ||
+          ct.startsWith('video/') ||
+          ct.contains('application/octet-stream') ||
+          ct.contains('binary/octet-stream')) {
+        await res.stream.drain<void>().catchError((_) {});
+        return (directMediaUrl: currentUri.toString(), htmlBody: null);
+      }
+
+      if (ct.contains('text/html') ||
+          ct.contains('application/xhtml') ||
+          ct.isEmpty) {
+        final chunks = <int>[];
+        await for (final chunk in res.stream) {
+          chunks.addAll(chunk);
+          if (chunks.length >= 2 * 1024 * 1024) break;
+        }
+        final html = utf8.decode(chunks, allowMalformed: true);
+        return (directMediaUrl: null, htmlBody: html);
+      }
+
+      await res.stream.drain<void>().catchError((_) {});
+      return (directMediaUrl: null, htmlBody: null);
+    }
+    return (directMediaUrl: null, htmlBody: null);
+  }
+
+  /// Resolves intermediate host pages (hblinks, hubcdn, hubdrive, hubcloud, pixeldrain)
+  /// into direct downloadable media URLs when authorized and available.
+  static Future<String?> resolveDirectMediaUrl(
+    String pageUrl, {
+    int depth = 0,
+  }) async {
+    if (depth > 5) return null;
+    final hashSplit = pageUrl.split('#referer=');
+    final cleanUrl = hashSplit.first.trim();
+    final refererSuffix =
+        hashSplit.length > 1 && hashSplit[1].trim().isNotEmpty
+            ? '#referer=${hashSplit[1].trim()}'
+            : '';
+    final refererHeader =
+        hashSplit.length > 1 && hashSplit[1].trim().isNotEmpty
+            ? hashSplit[1].trim()
+            : null;
+
+    if (!isValidHttpUrl(cleanUrl)) return null;
+    if (isIframeEmbedUrl(cleanUrl)) return null;
+
+    final uri = Uri.parse(cleanUrl);
+    final pathLower = uri.path.toLowerCase();
+    final hostLower = uri.host.toLowerCase();
+
+    if (_looksLikeDirectMediaUrl(cleanUrl)) {
+      return pageUrl.trim();
     }
 
-    final displayMovie = customTitle != null
-        ? movie.copyWith(title: customTitle)
-        : movie;
-
-    final newItem = DownloadItem(
-      movie: displayMovie,
-      size: customSize ?? 'Resolving download...',
-    );
-    downloadsNotifier.value = [...items, newItem];
-    await _saveToStorage();
-
-    try {
-      FirebaseService().analytics?.logEvent(
-        name: 'download_start',
-        parameters: {
-          'movie_title': displayMovie.title,
-          'movie_id': displayMovie.id.toString(),
-        },
-      );
-    } catch (_) {}
-
-    try {
-      final docsDir = await getApplicationDocumentsDirectory();
-      final saveDir = Directory('${docsDir.path}/streammax_downloads');
-      if (!saveDir.existsSync()) {
-        await saveDir.create(recursive: true);
+    // Pixeldrain share pages (/u/<id> or /file/<id>) map directly to their API file endpoint
+    if (hostLower.contains('pixeldrain.')) {
+      final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+      if (segments.length >= 2 &&
+          (segments[0] == 'u' || segments[0] == 'file')) {
+        return 'https://pixeldrain.com/api/file/${segments[1]}';
       }
+    }
 
-      String? videoSource = downloadUrl;
-
-      // Filter out iframe embed URLs from raw downloading so we never save HTML files
-      if (videoSource != null &&
-          (videoSource.contains('vidlink.pro') ||
-           videoSource.contains('videasy.net') ||
-           videoSource.contains('vidsrc.') ||
-           videoSource.contains('autoembed.cc') ||
-           videoSource.contains('2embed.cc') ||
-           videoSource.contains('smashystream.com') ||
-           videoSource.contains('multiembed.mov'))) {
-        videoSource = null;
+    // Direct dl / query redirect params
+    if (cleanUrl.contains('/dl/?link=') || uri.queryParameters.containsKey('link')) {
+      final link = uri.queryParameters['link'];
+      if (isValidHttpUrl(link)) {
+        return resolveDirectMediaUrl(link!, depth: depth + 1);
       }
+    }
 
-      // 1. Resolve direct media URL if an intermediate page was provided
-      if (videoSource != null && videoSource.isNotEmpty) {
-        newItem.speed = 'Connecting to high-speed mirror...';
-        downloadsNotifier.value = List.from(items);
-        final resolved = await resolveDirectMediaUrl(videoSource);
-        if (resolved != null && resolved.isNotEmpty) {
-          videoSource = resolved;
-        } else if (!videoSource.endsWith('.mp4') && !videoSource.endsWith('.mkv') && !videoSource.contains('.r2.dev/')) {
-          videoSource = null; // Do not download unresolvable HTML page!
+    // inventoryidea.com/?r=<base64>
+    if (hostLower.contains('inventoryidea.') &&
+        uri.queryParameters.containsKey('r')) {
+      try {
+        final rawR = uri.queryParameters['r']!;
+        final decoded = utf8.decode(base64.decode(rawR));
+        final innerLink = Uri.tryParse(decoded)?.queryParameters['link'];
+        final candidate = isValidHttpUrl(innerLink) ? innerLink! : decoded;
+        if (isValidHttpUrl(candidate)) {
+          return resolveDirectMediaUrl(candidate, depth: depth + 1);
         }
+      } catch (_) {}
+    }
+
+    final client = http.Client();
+    try {
+      final fetched = await _fetchHtmlOrMediaRedirect(
+        client,
+        uri,
+        referer: refererHeader,
+      );
+      if (fetched.directMediaUrl != null) {
+        return '${fetched.directMediaUrl}$refererSuffix';
+      }
+      final body = fetched.htmlBody;
+      if (body == null || body.isEmpty) return null;
+
+      // Helper to test matched URLs recursively
+      Future<String?> tryMatches(RegExp re) async {
+        for (final m in re.allMatches(body)) {
+          final raw = m.group(1)?.trim();
+          if (raw == null || raw.isEmpty) continue;
+          final resolvedUri = raw.startsWith('http')
+              ? raw
+              : uri.resolve(raw).toString();
+          if (resolvedUri == cleanUrl) continue;
+          final resolved =
+              await resolveDirectMediaUrl(resolvedUri, depth: depth + 1);
+          if (resolved != null) return resolved;
+        }
+        return null;
       }
 
-      // 2. If videoSource is still empty, search HDHub4u provider for the movie
-      if (videoSource == null || videoSource.isEmpty) {
-        newItem.speed = 'Searching HDHub4u Dual Audio...';
-        downloadsNotifier.value = List.from(items);
+      // Check <meta http-equiv="refresh" content="...;url=...">
+      final metaRefresh = await tryMatches(
+        RegExp(
+          r'<meta[^>]+http-equiv=["\x27]refresh["\x27][^>]+url=([^"\x27>\s]+)',
+          caseSensitive: false,
+        ),
+      );
+      if (metaRefresh != null) return metaRefresh;
 
+      // Check base64 redirect link inside page
+      final b64Match = RegExp(r'inventoryidea\.com/\?r=([A-Za-z0-9+/=]+)')
+          .firstMatch(body);
+      if (b64Match != null) {
         try {
-          final cleanTitle = movie.title.replaceAll(RegExp(r'[^\w\s]'), ' ').trim();
-          final hdhub = ProviderRegistry.byId('hdhub4u');
-          if (hdhub != null) {
-            final listings = await hdhub.search(cleanTitle).timeout(const Duration(seconds: 15));
-            if (listings.isNotEmpty) {
-              final links = await hdhub.fetchLinks(listings.first).timeout(const Duration(seconds: 10));
-              if (links.isNotEmpty) {
-                for (final link in links) {
-                  final resolved = await resolveDirectMediaUrl(link.url);
-                  if (resolved != null && resolved.isNotEmpty) {
-                    videoSource = resolved;
-                    newItem.size = link.label;
-                    break;
-                  }
-                }
-              }
-            }
+          final decoded = utf8.decode(base64.decode(b64Match.group(1)!));
+          final link = Uri.tryParse(decoded)?.queryParameters['link'];
+          final target = isValidHttpUrl(link) ? link! : decoded;
+          if (isValidHttpUrl(target)) {
+            final r = await resolveDirectMediaUrl(target, depth: depth + 1);
+            if (r != null) return r;
           }
         } catch (_) {}
       }
 
-      // 3. Fallback to direct video servers if available
+      // Step 1: hblinks / hubdrive / hubcdn / hubcloud chains
+      if (hostLower.contains('hblinks.')) {
+        for (final pat in [
+          RegExp(r'href=["\x27](https?://hubcdn\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://hubdrive\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://hubcloud\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://pixeldrain\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27]([^"\x27]+\.(?:mp4|mkv)(?:\?[^"\x27]*)?)["\x27]', caseSensitive: false),
+        ]) {
+          final r = await tryMatches(pat);
+          if (r != null) return r;
+        }
+      }
+
+      if (hostLower.contains('hubcdn.') && pathLower.contains('/file/')) {
+        for (final pat in [
+          RegExp(r'href=["\x27](https?://[^"\x27]+\.r2\.dev/[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://[^"\x27]+/dl/\?link=[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://[^"\x27]+\.(?:mp4|mkv)(?:\?[^"\x27]*)?)["\x27]', caseSensitive: false),
+          RegExp(r'id=["\x27]vd["\x27][^>]+href=["\x27](https?://[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://pixeldrain\.[^"\x27]+)["\x27]', caseSensitive: false),
+        ]) {
+          final r = await tryMatches(pat);
+          if (r != null) return r;
+        }
+      }
+
+      if (hostLower.contains('hubdrive.')) {
+        for (final pat in [
+          RegExp(r'href=["\x27](https?://hubcloud\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://hubcdn\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://pixeldrain\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://[^"\x27]+\.r2\.dev/[^"\x27]+)["\x27]', caseSensitive: false),
+        ]) {
+          final r = await tryMatches(pat);
+          if (r != null) return r;
+        }
+      }
+
+      if (hostLower.contains('hubcloud.') || hostLower.contains('gamerxyt.')) {
+        for (final pat in [
+          RegExp(r'href=["\x27](https?://[^"\x27]+\.r2\.dev/[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://[^"\x27]+\.workers\.dev/[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://pixeldrain\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://gamerxyt\.com/hubcloud\.php[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://[^"\x27]+\.(?:mp4|mkv)(?:\?[^"\x27]*)?)["\x27]', caseSensitive: false),
+        ]) {
+          final r = await tryMatches(pat);
+          if (r != null) return r;
+        }
+      }
+
+      // Generic direct media anchor fallback inside intermediate page
+      for (final pat in [
+        RegExp(r'href=["\x27](https?://[^"\x27]+\.r2\.dev/[^"\x27]+)["\x27]', caseSensitive: false),
+        RegExp(r'href=["\x27](https?://[^"\x27]+\.(?:mp4|mkv)(?:\?[^"\x27]*)?)["\x27]', caseSensitive: false),
+      ]) {
+        final r = await tryMatches(pat);
+        if (r != null) return r;
+      }
+    } catch (e) {
+      debugPrint('[DownloadService] URL resolution error ($pageUrl): $e');
+    } finally {
+      client.close();
+    }
+    return null;
+  }
+
+  static List<ProviderListing> _rankListingsForMovie(
+    List<ProviderListing> listings,
+    Movie movie,
+  ) {
+    final targetTitle = movie.title
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^\w\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final targetYear = movie.year.trim();
+
+    int score(ProviderListing l) {
+      final lt = l.title.toLowerCase();
+      var s = 0;
+      if (targetYear.isNotEmpty && l.year == targetYear) s += 50;
+      if (lt.startsWith(targetTitle)) s += 30;
+      // Avoid picking sequel "Title 2" ahead of original "Title"
+      if (lt.contains('$targetTitle 2') && !targetTitle.endsWith('2')) s -= 25;
+      if (l.isDualAudio) s += 10;
+      return s;
+    }
+
+    final ranked = List<ProviderListing>.from(listings);
+    ranked.sort((a, b) => score(b).compareTo(score(a)));
+    return ranked;
+  }
+
+  /// Starts or resumes a real persistent download. Returns an accurate [DownloadResult].
+  Future<DownloadResult> startDownload(
+    Movie movie, {
+    String? downloadUrl,
+    String? customTitle,
+    String? customSize,
+    bool ignoreWifiCheck = false,
+  }) async {
+    // 1. Check duplicates / already completed
+    final existing =
+        items.where((item) => item.movie.id == movie.id).firstOrNull;
+    if (existing != null) {
+      if (existing.isCompleted &&
+          existing.localPath != null &&
+          File(existing.localPath!).existsSync() &&
+          File(existing.localPath!).lengthSync() > 0) {
+        return const DownloadResult(
+          outcome: DownloadOutcome.alreadyCompleted,
+          message: 'Already saved offline in My Downloads.',
+        );
+      }
+      if (existing.isActive && _activeTasks.containsKey(movie.id)) {
+        return const DownloadResult(
+          outcome: DownloadOutcome.alreadyInProgress,
+          message: 'Download is already in progress.',
+        );
+      }
+      // Remove stale or failed previous record before restarting
+      if (existing.status == DownloadStatus.failed ||
+          existing.status == DownloadStatus.cancelled ||
+          (existing.isCompleted &&
+              (existing.localPath == null ||
+                  !File(existing.localPath!).existsSync()))) {
+        await removeDownload(movie.id);
+      }
+    }
+
+    // 2. Enforce Wi-Fi Only setting
+    if (!ignoreWifiCheck && SettingsService().wifiOnlyDownload) {
+      final isWifi = await SettingsService().isWifiConnected();
+      if (!isWifi) {
+        return const DownloadResult(
+          outcome: DownloadOutcome.blockedWifiOnly,
+          message:
+              'Wi-Fi Only download is enabled. Connect to Wi-Fi or turn it off in Profile Settings.',
+        );
+      }
+    }
+
+    final displayMovie =
+        customTitle != null ? movie.copyWith(title: customTitle) : movie;
+
+    final item = existing != null && existing.status == DownloadStatus.paused
+        ? existing
+        : DownloadItem(
+            movie: displayMovie,
+            status: DownloadStatus.resolving,
+            speed: 'Resolving source...',
+            size: customSize ?? 'Checking...',
+            sourceUrl: downloadUrl,
+          );
+
+    if (!items.contains(item)) {
+      downloadsNotifier.value = [...items, item];
+    } else {
+      item.status = DownloadStatus.resolving;
+      item.errorMessage = null;
+      item.speed = 'Resolving source...';
+      _notify();
+    }
+    await _saveToStorage();
+
+    FirebaseService().logDownloadStart(
+      title: displayMovie.title,
+      id: displayMovie.id.toString(),
+    );
+
+    try {
+      final saveDir = await _getSaveDirectory();
+
+      String? videoSource = item.sourceUrl ?? downloadUrl;
+      if (videoSource != null && isIframeEmbedUrl(videoSource)) {
+        videoSource = null;
+      }
+
+      // Resolve intermediate link if needed
+      if (videoSource != null && videoSource.isNotEmpty) {
+        item.speed = 'Validating mirror...';
+        _notify();
+        final resolved = await resolveDirectMediaUrl(videoSource);
+        if (resolved != null &&
+            isValidHttpUrl(resolved.split('#referer=').first)) {
+          videoSource = resolved;
+        } else {
+          final clean = videoSource.split('#referer=').first;
+          if (!_looksLikeDirectMediaUrl(clean) || !isValidHttpUrl(clean)) {
+            videoSource = null;
+          }
+        }
+      }
+
+      // Check direct video servers on Movie object if not provided
       if (videoSource == null || videoSource.isEmpty) {
         for (final s in movie.servers) {
-          if (s.url.contains('.mp4') || s.url.contains('r2.dev') || s.url.contains('.mkv')) {
+          final clean = s.url.split('#referer=').first;
+          if (isValidHttpUrl(clean) &&
+              !isIframeEmbedUrl(clean) &&
+              _looksLikeDirectMediaUrl(clean)) {
             videoSource = s.url;
             break;
           }
         }
       }
 
-      // If no valid video stream could be resolved, inform user without fake 1.1MB dummy
-      if (videoSource == null ||
-          videoSource.isEmpty ||
-          (!videoSource.startsWith('http://') && !videoSource.startsWith('https://'))) {
-        newItem.progress = 0.0;
-        newItem.isCompleted = false;
-        newItem.speed = 'Pick link in Dual Audio Search';
-        downloadsNotifier.value = List.from(items);
-        await _saveToStorage();
-        return;
+      // Check MovieBox direct MP4 source via dynamic live search & dub mapping
+      if (videoSource == null || videoSource.isEmpty) {
+        item.speed = 'Searching fast MP4 mirrors...';
+        _notify();
+        try {
+          final mbMatch = await MovieBoxService.resolveDownloadStream(
+            title: movie.title,
+            year: movie.year,
+            tmdbId: movie.id > 0 ? movie.id : null,
+            isTv: movie.mediaType == 'tv',
+            preferHindi: movie.prefersHindiDubByDefault,
+            preferredQuality: SettingsService().defaultQuality,
+          ).timeout(const Duration(seconds: 12), onTimeout: () => null);
+          if (mbMatch != null &&
+              isValidHttpUrl(mbMatch.streamUrl.split('#referer=').first)) {
+            videoSource = mbMatch.streamUrl;
+            if (mbMatch.sizeLabel != null && mbMatch.sizeLabel!.isNotEmpty) {
+              item.size = mbMatch.sizeLabel!;
+            }
+          }
+        } catch (e) {
+          debugPrint('[DownloadService] MovieBox lookup failed: $e');
+        }
       }
 
-      final ext = videoSource.toLowerCase().contains('.mkv') ? 'mkv' : 'mp4';
-      final filePath = '${saveDir.path}/movie_${movie.id}.$ext';
-      final file = File(filePath);
+      // Try HDHub4u provider lookup if still empty (rank best title+year match)
+      if (videoSource == null || videoSource.isEmpty) {
+        item.speed = 'Checking dual-audio providers...';
+        _notify();
+        try {
+          final cleanTitle =
+              movie.title.replaceAll(RegExp(r'[^\w\s]'), ' ').trim();
+          final hdhub = ProviderRegistry.byId('hdhub4u');
+          if (hdhub != null && cleanTitle.isNotEmpty) {
+            final listings = await hdhub
+                .search(cleanTitle)
+                .timeout(const Duration(seconds: 12));
+            final ranked = _rankListingsForMovie(listings, movie);
+            for (final listing in ranked.take(3)) {
+              final links = await hdhub
+                  .fetchLinks(listing)
+                  .timeout(const Duration(seconds: 10));
+              final sortedLinks = [
+                ...links.where((l) => l.kind == 'download'),
+                ...links.where((l) => l.kind != 'download'),
+              ];
+              for (final link in sortedLinks) {
+                final resolved = await resolveDirectMediaUrl(link.url);
+                if (resolved != null &&
+                    isValidHttpUrl(resolved.split('#referer=').first)) {
+                  videoSource = resolved;
+                  item.size = link.label;
+                  break;
+                }
+              }
+              if (videoSource != null) break;
+            }
+          }
+        } catch (e) {
+          debugPrint('[DownloadService] Provider lookup failed: $e');
+        }
+      }
+
+      final hashSplit = videoSource?.split('#referer=') ?? const <String>[];
+      final cleanVideoSource =
+          hashSplit.isNotEmpty ? hashSplit.first.trim() : null;
+      final refererHeader =
+          hashSplit.length > 1 && hashSplit[1].trim().isNotEmpty
+              ? hashSplit[1].trim()
+              : null;
+
+      if (cleanVideoSource == null || !isValidHttpUrl(cleanVideoSource)) {
+        item.status = DownloadStatus.failed;
+        item.isCompleted = false;
+        item.progress = 0.0;
+        item.speed = 'Unavailable';
+        item.errorMessage =
+            'No authorized direct download source found for "${displayMovie.title}".';
+        _notify();
+        await _saveToStorage();
+        return DownloadResult(
+          outcome: DownloadOutcome.noSourceAvailable,
+          message: item.errorMessage!,
+        );
+      }
+
+      item.sourceUrl = videoSource;
+      final uri = Uri.parse(cleanVideoSource);
+      final ext = uri.path.toLowerCase().endsWith('.mkv') ? 'mkv' : 'mp4';
+      final finalPath = '${saveDir.path}/movie_${movie.id}.$ext';
+      final partPath = '$finalPath.part';
+      final partFile = File(partPath);
+
+      var resumeOffset = 0;
+      if (item.status == DownloadStatus.paused || partFile.existsSync()) {
+        if (partFile.existsSync()) {
+          resumeOffset = partFile.lengthSync();
+        }
+      }
 
       final client = http.Client();
-      final request = http.Request('GET', Uri.parse(videoSource));
-      request.headers['User-Agent'] =
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+      final task = _ActiveDownloadTask(client);
+      _activeTasks[movie.id] = task;
 
-      final response = await client.send(request);
+      final request = http.Request('GET', uri);
+      request.headers['User-Agent'] = _webHeaders['User-Agent']!;
+      if (refererHeader != null) {
+        request.headers['Referer'] = refererHeader;
+      }
+      if (resumeOffset > 0) {
+        request.headers['Range'] = 'bytes=$resumeOffset-';
+      }
 
-      final totalBytes = response.contentLength ?? 1500000000;
-      var receivedBytes = 0;
-      final sink = file.openWrite();
+      final response =
+          await client.send(request).timeout(const Duration(seconds: 15));
 
+      final contentType = response.headers['content-type'];
+      if (!isValidMediaResponse(response.statusCode, contentType)) {
+        client.close();
+        _activeTasks.remove(movie.id);
+        item.status = DownloadStatus.failed;
+        item.isCompleted = false;
+        item.speed = 'HTTP ${response.statusCode}';
+        item.errorMessage = response.statusCode >= 400
+            ? 'Server returned HTTP ${response.statusCode}.'
+            : 'Invalid media content-type ($contentType).';
+        _notify();
+        await _saveToStorage();
+        return DownloadResult(
+          outcome: DownloadOutcome.failed,
+          message: item.errorMessage!,
+        );
+      }
+
+      // If server ignored Range and returned 200, restart from 0 cleanly
+      if (response.statusCode == 200 && resumeOffset > 0) {
+        resumeOffset = 0;
+        if (partFile.existsSync()) await partFile.delete();
+      }
+
+      final contentLength = response.contentLength ?? 0;
+      final expectedTotalBytes =
+          contentLength > 0 ? (resumeOffset + contentLength) : 0;
+
+      // Check free storage space if expectedTotalBytes is known
+      if (expectedTotalBytes > 0) {
+        final freeBytes = await SettingsService().getAvailableStorageBytes();
+        if (freeBytes != null &&
+            freeBytes < (expectedTotalBytes - resumeOffset + 10 * 1024 * 1024)) {
+          client.close();
+          _activeTasks.remove(movie.id);
+          item.status = DownloadStatus.failed;
+          item.isCompleted = false;
+          item.speed = 'Low Storage';
+          item.errorMessage = 'Not enough free storage space on device.';
+          _notify();
+          await _saveToStorage();
+          return DownloadResult(
+            outcome: DownloadOutcome.insufficientStorage,
+            message: item.errorMessage!,
+          );
+        }
+      }
+
+      item.status = DownloadStatus.downloading;
+      item.totalBytes = expectedTotalBytes;
+      item.receivedBytes = resumeOffset;
+      item.speed = 'Starting...';
+      _notify();
+
+      final sink = partFile.openWrite(
+        mode: resumeOffset > 0 ? FileMode.append : FileMode.write,
+      );
+      task.sink = sink;
+
+      var receivedBytes = resumeOffset;
       var lastUpdate = DateTime.now();
       var bytesSinceLastUpdate = 0;
 
-      response.stream.listen(
+      final completer = Completer<DownloadResult>();
+
+      task.subscription = response.stream.listen(
         (chunk) {
           sink.add(chunk);
           receivedBytes += chunk.length;
           bytesSinceLastUpdate += chunk.length;
+          item.receivedBytes = receivedBytes;
 
           final now = DateTime.now();
           final diff = now.difference(lastUpdate).inMilliseconds;
-          if (diff >= 500) {
-            final prog = (receivedBytes / totalBytes).clamp(0.0, 0.99);
-            newItem.progress = prog;
-            final speedKb = (bytesSinceLastUpdate / (diff / 1000)) / 1024;
-            if (speedKb > 1024) {
-              newItem.speed = '${(speedKb / 1024).toStringAsFixed(1)} MB/s';
-            } else {
-              newItem.speed = '${speedKb.toStringAsFixed(0)} KB/s';
+          if (diff >= 350) {
+            if (expectedTotalBytes > 0) {
+              item.progress =
+                  (receivedBytes / expectedTotalBytes).clamp(0.0, 0.99);
             }
-            newItem.size = '${(receivedBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-            downloadsNotifier.value = List.from(items);
+            final speedKb = (bytesSinceLastUpdate / (diff / 1000)) / 1024;
+            item.speed = speedKb > 1024
+                ? '${(speedKb / 1024).toStringAsFixed(1)} MB/s'
+                : '${speedKb.toStringAsFixed(0)} KB/s';
+            item.size = _formatBytes(receivedBytes, expectedTotalBytes);
+            _notify();
             lastUpdate = now;
             bytesSinceLastUpdate = 0;
           }
         },
         onDone: () async {
-          try {
-            await sink.flush();
-            await sink.close();
-          } catch (_) {}
-          client.close();
+          await _closeTaskHandles(movie.id, task);
+          if (task.cancelRequested) {
+            await _safeDeleteFile(partFile);
+            if (!completer.isCompleted) {
+              completer.complete(const DownloadResult(
+                outcome: DownloadOutcome.failed,
+                message: 'Download cancelled.',
+              ));
+            }
+            return;
+          }
+          if (task.pauseRequested) {
+            item.status = DownloadStatus.paused;
+            item.isCompleted = false;
+            item.speed = 'Paused';
+            _notify();
+            await _saveToStorage();
+            if (!completer.isCompleted) {
+              completer.complete(const DownloadResult(
+                outcome: DownloadOutcome.started,
+                message: 'Download paused.',
+              ));
+            }
+            return;
+          }
 
-          newItem.progress = 1.0;
-          newItem.isCompleted = true;
-          newItem.speed = 'Completed';
-          newItem.size = '${(receivedBytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-          newItem.localPath = filePath;
+          // Integrity validation: verify non-empty and exact byte length if server provided Content-Length
+          final lengthOk = receivedBytes > 0 &&
+              (expectedTotalBytes <= 0 || receivedBytes == expectedTotalBytes);
 
-          downloadsNotifier.value = List.from(items);
+          if (!lengthOk || !partFile.existsSync()) {
+            await _safeDeleteFile(partFile);
+            item.status = DownloadStatus.failed;
+            item.isCompleted = false;
+            item.progress = 0.0;
+            item.speed = 'Corrupted / Incomplete';
+            item.errorMessage = 'File integrity check failed.';
+            _notify();
+            await _saveToStorage();
+            if (!completer.isCompleted) {
+              completer.complete(DownloadResult(
+                outcome: DownloadOutcome.failed,
+                message: item.errorMessage!,
+              ));
+            }
+            return;
+          }
+
+          final finalFile = File(finalPath);
+          if (finalFile.existsSync()) {
+            await finalFile.delete();
+          }
+          await partFile.rename(finalPath);
+
+          item.progress = 1.0;
+          item.isCompleted = true;
+          item.status = DownloadStatus.completed;
+          item.speed = 'Completed';
+          item.size = _formatBytes(receivedBytes, receivedBytes);
+          item.localPath = finalPath;
+          item.errorMessage = null;
+
+          _notify();
           await _saveToStorage();
+          if (!completer.isCompleted) {
+            completer.complete(const DownloadResult(
+              outcome: DownloadOutcome.started,
+              message: 'Download completed.',
+            ));
+          }
         },
         onError: (e) async {
-          try {
-            await sink.close();
-          } catch (_) {}
-          client.close();
-
-          newItem.speed = 'Download Interrupted';
-          downloadsNotifier.value = List.from(items);
+          await _closeTaskHandles(movie.id, task);
+          item.status = DownloadStatus.failed;
+          item.isCompleted = false;
+          item.speed = 'Connection Lost';
+          item.errorMessage = 'Network error during download: $e';
+          _notify();
           await _saveToStorage();
+          if (!completer.isCompleted) {
+            completer.complete(DownloadResult(
+              outcome: DownloadOutcome.failed,
+              message: item.errorMessage!,
+            ));
+          }
         },
         cancelOnError: true,
       );
+
+      // Return immediately as started for UI responsiveness, while background stream completes
+      return const DownloadResult(
+        outcome: DownloadOutcome.started,
+        message: 'Download started.',
+      );
     } catch (e) {
-      debugPrint('Download error: $e');
-      newItem.speed = 'Failed';
-      downloadsNotifier.value = List.from(items);
+      debugPrint('[DownloadService] Download error: $e');
+      _activeTasks.remove(movie.id);
+      item.status = DownloadStatus.failed;
+      item.isCompleted = false;
+      item.speed = 'Failed';
+      item.errorMessage = 'Download failed: $e';
+      _notify();
+      await _saveToStorage();
+      return DownloadResult(
+        outcome: DownloadOutcome.failed,
+        message: item.errorMessage!,
+      );
+    }
+  }
+
+  Future<void> _closeTaskHandles(int movieId, _ActiveDownloadTask task) async {
+    try {
+      await task.sink?.flush();
+      await task.sink?.close();
+    } catch (_) {}
+    task.client.close();
+    _activeTasks.remove(movieId);
+  }
+
+  static Future<void> _safeDeleteFile(File f) async {
+    try {
+      if (f.existsSync()) await f.delete();
+    } catch (_) {}
+  }
+
+  static String _formatBytes(int received, int total) {
+    String fmt(int b) {
+      if (b >= 1024 * 1024 * 1024) {
+        return '${(b / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+      }
+      if (b >= 1024 * 1024) {
+        return '${(b / (1024 * 1024)).toStringAsFixed(1)} MB';
+      }
+      return '${(b / 1024).toStringAsFixed(0)} KB';
+    }
+
+    if (total > 0 && received < total) {
+      return '${fmt(received)} / ${fmt(total)}';
+    }
+    return fmt(received);
+  }
+
+  Future<void> pauseDownload(int movieId) async {
+    final task = _activeTasks[movieId];
+    final item = items.where((i) => i.movie.id == movieId).firstOrNull;
+    if (task != null) {
+      task.pauseRequested = true;
+      await task.subscription?.cancel();
+      await _closeTaskHandles(movieId, task);
+    }
+    if (item != null && !item.isCompleted) {
+      item.status = DownloadStatus.paused;
+      item.speed = 'Paused';
+      _notify();
       await _saveToStorage();
     }
   }
 
-  /// Remove downloaded item and clean up storage
+  Future<DownloadResult> resumeDownload(int movieId) async {
+    final item = items.where((i) => i.movie.id == movieId).firstOrNull;
+    if (item == null) {
+      return const DownloadResult(
+        outcome: DownloadOutcome.failed,
+        message: 'Download item not found.',
+      );
+    }
+    return startDownload(
+      item.movie,
+      downloadUrl: item.sourceUrl,
+    );
+  }
+
+  Future<DownloadResult> retryDownload(int movieId) async {
+    final item = items.where((i) => i.movie.id == movieId).firstOrNull;
+    if (item == null) {
+      return const DownloadResult(
+        outcome: DownloadOutcome.failed,
+        message: 'Download item not found.',
+      );
+    }
+    final movie = item.movie;
+    final src = item.sourceUrl;
+    final freshUrl =
+        (src != null && src.contains('hakunaymatata.com')) ? null : src;
+    await removeDownload(movieId);
+    return startDownload(movie, downloadUrl: freshUrl);
+  }
+
+  Future<void> cancelDownload(int movieId) async {
+    final task = _activeTasks[movieId];
+    if (task != null) {
+      task.cancelRequested = true;
+      await task.subscription?.cancel();
+      await _closeTaskHandles(movieId, task);
+    }
+    await removeDownload(movieId);
+  }
+
+  /// Remove downloaded item and safely clean up final or `.part` files on storage.
   Future<void> removeDownload(int movieId) async {
-    final itemToRemove = items.where((item) => item.movie.id == movieId).firstOrNull;
-    if (itemToRemove?.localPath != null) {
-      try {
-        final f = File(itemToRemove!.localPath!);
-        if (f.existsSync()) await f.delete();
-      } catch (_) {}
+    final task = _activeTasks[movieId];
+    if (task != null) {
+      task.cancelRequested = true;
+      await task.subscription?.cancel();
+      await _closeTaskHandles(movieId, task);
     }
 
-    downloadsNotifier.value = items.where((item) => item.movie.id != movieId).toList();
+    final itemToRemove =
+        items.where((item) => item.movie.id == movieId).firstOrNull;
+    if (itemToRemove?.localPath != null) {
+      await _safeDeleteFile(File(itemToRemove!.localPath!));
+      await _safeDeleteFile(File('${itemToRemove.localPath!}.part'));
+    }
+
+    try {
+      final saveDir = await _getSaveDirectory();
+      await _safeDeleteFile(File('${saveDir.path}/movie_$movieId.mp4.part'));
+      await _safeDeleteFile(File('${saveDir.path}/movie_$movieId.mkv.part'));
+    } catch (_) {}
+
+    downloadsNotifier.value =
+        items.where((item) => item.movie.id != movieId).toList();
     await _saveToStorage();
   }
 }

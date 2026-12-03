@@ -2,8 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../main.dart';
 import '../models/movie.dart';
+import '../providers/hdhub4u_provider.dart';
 import '../services/api_service.dart';
+import '../services/moviebox_service.dart';
+import '../services/player/stream_resolver_service.dart';
+import '../widgets/home/top_latest_slider.dart';
 import 'movie_detail_screen.dart';
+import 'player_screen.dart';
 import 'provider_search_screen.dart';
 import '../services/firebase_service.dart';
 
@@ -49,6 +54,8 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     FirebaseService().logScreenView('HomeScreen');
     _loadFeed();
+    MovieBoxService.warmUp();
+    HdHub4uProvider.warmUp();
   }
 
   Future<void> _loadFeed() async {
@@ -114,6 +121,53 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _playFeaturedMovie(Movie movie) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xF0131720),
+        margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+        content: const Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.bolt_rounded, color: Colors.amber, size: 20),
+            SizedBox(width: 8),
+            Text(
+              'Connecting to Fast Streaming Mirrors...',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+          ],
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+
+    final isTv = movie.mediaType == 'tv';
+    final isHindiAudio = movie.prefersHindiDubByDefault;
+    final resolved = await StreamResolverService.resolveServers(
+      movie,
+      isTv: isTv,
+      season: 1,
+      episode: 1,
+      isHindiAudio: isHindiAudio,
+    );
+    if (!mounted) return;
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlayerScreen(
+          movie: movie,
+          servers: resolved.servers,
+          seasonNumber: isTv ? 1 : null,
+          episodeNumber: isTv ? 1 : null,
+          initialHindiAudio: isHindiAudio,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
@@ -135,9 +189,9 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
 
-    final featured = _heroMovies.isNotEmpty ? _heroMovies.first : null;
-    final screenHeight = MediaQuery.sizeOf(context).height;
-    final heroHeight = screenHeight.clamp(330.0, 430.0);
+    final heroSlides = _heroMovies.isNotEmpty
+        ? _heroMovies.take(5).toList()
+        : ApiService.selectTop5LatestMovies(_latestMovies);
 
     return Scaffold(
       backgroundColor: const Color(0xFF0A0C10),
@@ -272,161 +326,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
 
-            // ── 2. Hero Featured Banner (All tab only) ─────────────
-            if (featured != null && _selectedCategory == 'All')
+            // ── 2. Dynamic Top 5 Latest Movies Slider (All tab only) ─
+            if (_selectedCategory == 'All')
               SliverToBoxAdapter(
-                child: GestureDetector(
-                  onTap: () => Navigator.push(context,
-                      MaterialPageRoute(builder: (_) => MovieDetailScreen(movie: featured))),
-                  child: Container(
-                    height: heroHeight,
-                    margin: const EdgeInsets.fromLTRB(14, 12, 14, 4),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(16),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.6),
-                          blurRadius: 16,
-                          offset: const Offset(0, 6),
-                        ),
-                      ],
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        if (featured.posterUrl != null || featured.backdropUrl != null)
-                          CachedNetworkImage(
-                            imageUrl: featured.backdropUrl ?? featured.posterUrl!,
-                            fit: BoxFit.cover,
-                            placeholder: (_, _) => Container(color: const Color(0xFF131720)),
-                            errorWidget: (_, _, _) => Container(color: const Color(0xFF131720)),
-                          ),
-                        Container(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              stops: const [0.0, 0.45, 0.78, 1.0],
-                              colors: [
-                                Colors.black.withValues(alpha: 0.35),
-                                Colors.transparent,
-                                Colors.black.withValues(alpha: 0.75),
-                                const Color(0xFF0A0C10),
-                              ],
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          bottom: 16, left: 16, right: 16,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFE50914),
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: const Text(
-                                  'NOW PLAYING IN CINEMAS',
-                                  style: TextStyle(color: Colors.white, fontSize: 9.5, fontWeight: FontWeight.w900, letterSpacing: 1),
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                featured.title,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.bold,
-                                  height: 1.2,
-                                ),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              const SizedBox(height: 8),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFFFB800),
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Icon(Icons.star_rounded, color: Colors.black, size: 12),
-                                        const SizedBox(width: 2),
-                                        Text(
-                                          featured.rating.toStringAsFixed(1),
-                                          style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 11),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    featured.year.isNotEmpty ? featured.year : '2024',
-                                    style: const TextStyle(color: Color(0xFF9EA3AE), fontSize: 12, fontWeight: FontWeight.w500),
-                                  ),
-                                  if (featured.isHindi || featured.isHindiDubbed) ...[
-                                    const SizedBox(width: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF00C853).withValues(alpha: 0.2),
-                                        borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(color: const Color(0xFF00C853), width: 0.6),
-                                      ),
-                                      child: const Text(
-                                        '🎧 Multi-Audio',
-                                        style: TextStyle(color: Color(0xFF00E676), fontSize: 10, fontWeight: FontWeight.bold),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                              const SizedBox(height: 14),
-                              Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  ElevatedButton.icon(
-                                    icon: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
-                                    label: const Text('Play Now', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0xFFE50914),
-                                      foregroundColor: Colors.white,
-                                      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 11),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-                                      elevation: 4,
-                                    ),
-                                    onPressed: () => Navigator.push(context,
-                                        MaterialPageRoute(builder: (_) => MovieDetailScreen(movie: featured))),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  OutlinedButton.icon(
-                                    icon: const Icon(Icons.info_outline_rounded, color: Colors.white, size: 18),
-                                    label: const Text('Details', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
-                                    style: OutlinedButton.styleFrom(
-                                      side: const BorderSide(color: Color(0xFF2B3244), width: 1.2),
-                                      backgroundColor: Colors.black.withValues(alpha: 0.4),
-                                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-                                    ),
-                                    onPressed: () => Navigator.push(context,
-                                        MaterialPageRoute(builder: (_) => MovieDetailScreen(movie: featured))),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
+                child: TopLatestMoviesSlider(
+                  movies: heroSlides,
+                  isLoading: _isLoading,
+                  onRetry: _loadFeed,
+                  onPlayNow: _playFeaturedMovie,
+                  onDetails: (movie) => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => MovieDetailScreen(movie: movie)),
                   ),
                 ),
               ),
@@ -548,15 +458,30 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Widget> _buildGridSlivers({required String title, required List<Movie> movies}) {
     if (movies.isEmpty) {
       return [
-        const SliverToBoxAdapter(
+        SliverToBoxAdapter(
           child: Padding(
-            padding: EdgeInsets.symmetric(vertical: 40, horizontal: 20),
+            padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 20),
             child: Center(
               child: Column(
                 children: [
-                  Icon(Icons.movie_filter_rounded, color: Colors.white24, size: 48),
-                  SizedBox(height: 12),
-                  Text('No content found in this category', style: TextStyle(color: Color(0xFF7E8695), fontSize: 13)),
+                  const Icon(Icons.movie_filter_rounded, color: Colors.white24, size: 52),
+                  const SizedBox(height: 12),
+                  Text(
+                    'No titles currently available in $title',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Color(0xFF9EA3AE), fontSize: 13.5, fontWeight: FontWeight.w500),
+                  ),
+                  const SizedBox(height: 14),
+                  ElevatedButton.icon(
+                    onPressed: _loadFeed,
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Retry'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFE50914),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -615,9 +540,17 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildGridCard(Movie movie) {
-    final hasHindi = movie.isHindi || movie.isHindiDubbed;
+    final hasHindi = movie.isHindi || movie.isHindiDubbed || movie.isSouthIndian;
     return GestureDetector(
-      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => MovieDetailScreen(movie: movie))),
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MovieDetailScreen(
+            movie: movie,
+            initialHindiAudio: movie.prefersHindiDubByDefault,
+          ),
+        ),
+      ),
       child: Container(
         decoration: BoxDecoration(
           color: const Color(0xFF131720),
@@ -781,10 +714,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 GestureDetector(
                   onTap: () {
                     final catMap = {
-                      'Trending': 'Trending', 'TV Series': 'TV Series',
-                      'Bollywood': 'Bollywood', 'Hollywood': 'Hollywood',
-                      'Hindi Dubbed': 'Hindi Dubbed', 'Action': 'Action',
-                      'Anime': 'Anime', 'Critically': 'Top Rated',
+                      'Trending': 'Trending', 'Pakistani': 'Pakistani Serials',
+                      'TV Series': 'TV Series', 'Bollywood': 'Bollywood',
+                      'Hollywood': 'Hollywood', 'Hindi Dubbed': 'Hindi Dubbed',
+                      'Action': 'Action', 'Anime': 'Anime', 'Critically': 'Top Rated',
                     };
                     final matchKey = catMap.keys.firstWhere(
                         (k) => title.contains(k), orElse: () => '');
@@ -825,10 +758,18 @@ class _HomeScreenState extends State<HomeScreen> {
               separatorBuilder: (_, _) => const SizedBox(width: 10),
               itemBuilder: (context, idx) {
                 final movie = movies[idx];
-                final hasHindi = movie.isHindi || movie.isHindiDubbed;
+                final hasHindi =
+                    movie.isHindi || movie.isHindiDubbed || movie.isSouthIndian;
                 return GestureDetector(
-                  onTap: () => Navigator.push(context,
-                      MaterialPageRoute(builder: (_) => MovieDetailScreen(movie: movie))),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => MovieDetailScreen(
+                        movie: movie,
+                        initialHindiAudio: movie.prefersHindiDubByDefault,
+                      ),
+                    ),
+                  ),
                   child: Container(
                     width: 122,
                     decoration: BoxDecoration(

@@ -481,6 +481,26 @@ class ApiService {
     if (isTv) {
       // 1. Pakistani Drama Serials (Urdu Original) - prioritized verified Asian TV mirrors
       if (originalLanguage == 'ur') {
+        // "All the Love Our Hearts Carry" (TMDB 233732) only: this brand-new
+        // series (first aired 2026-12-04) has NO direct source anywhere —
+        // NetMirror search returns 0 results and MovieBox has no matching
+        // title (both verified live). The only embed path proven to list
+        // live servers for it is VidSrc Buzz (reached via 2Embed): its page
+        // returns ssr status "ok" with servers for S1E1, including Urdu
+        // servers. Load it directly instead of through the 2Embed wrapper
+        // (one fewer iframe hop = faster start, and the player-capture
+        // download can see the video element on the top frame instead of
+        // inside a nested cross-origin iframe). Other titles are untouched.
+        if (id == 233732) {
+          list.add(
+            StreamServer(
+              id: list.length + 1,
+              name: 'Server ${list.length + 1} (VidSrc Buzz - Direct Urdu)',
+              quality: '1080p HD',
+              url: 'https://vidsrc.buzz/embed/tv/$id/$season/$episode',
+            ),
+          );
+        }
         list.addAll([
           StreamServer(
             id: list.length + 1,

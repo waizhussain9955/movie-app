@@ -11,6 +11,7 @@ class AdBlockerService {
     'vidsrc.to',
     'vidsrc.rip',
     'vidsrc.sh',
+    'vidsrc.buzz',
     'vidsrc.xyz',
     'vidsrc.icu',
     'vidsrc.cc',

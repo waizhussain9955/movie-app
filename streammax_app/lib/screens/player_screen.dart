@@ -450,6 +450,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
             DownloadService().startDownload(
               widget.movie,
               downloadUrl: request.url,
+              season: widget.movie.mediaType == 'tv'
+                  ? (widget.seasonNumber ?? 1)
+                  : null,
+              episode: widget.movie.mediaType == 'tv'
+                  ? (widget.episodeNumber ?? 1)
+                  : null,
+              episodeTitle: widget.episodeTitle,
             );
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
@@ -941,6 +948,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           tooltip: 'Episodes',
                           onPressed: () => showEpisodeSelectionSheet(
                             context: context,
+                            movie: widget.movie,
                             movieId: widget.movie.id,
                             seasonNumber: widget.seasonNumber ?? 1,
                             initialEpisodes: _episodes,
@@ -1148,6 +1156,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       ),
                       onEpisodesTap: () => showEpisodeSelectionSheet(
                         context: context,
+                        movie: widget.movie,
                         movieId: widget.movie.id,
                         seasonNumber: widget.seasonNumber ?? 1,
                         initialEpisodes: _episodes,

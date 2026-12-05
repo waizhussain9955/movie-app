@@ -198,6 +198,115 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     );
   }
 
+  void _showEpisodeDownloadSnack(String message, bool ok) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xF0131720),
+        margin: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(
+            color: (ok ? const Color(0xFF00E676) : const Color(0xFFE50914))
+                .withValues(alpha: 0.5),
+            width: 1.0,
+          ),
+        ),
+        content: Text(
+          message,
+          style: const TextStyle(
+              color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+        ),
+        duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
+  /// Downloads one episode as its own offline item
+  /// (`movie_<id>_s<season>e<episode>.mp4` in My Downloads).
+  Future<void> _downloadEpisode(Episode episode) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xF0131720),
+        margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+        content: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                  strokeWidth: 2, color: Color(0xFFE50914)),
+            ),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Text(
+                'Resolving S${episode.seasonNumber} E${episode.episodeNumber} download...',
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+    final result = await DownloadService().startDownload(
+      _currentMovie,
+      season: episode.seasonNumber,
+      episode: episode.episodeNumber,
+      episodeTitle:
+          'S${episode.seasonNumber} E${episode.episodeNumber}: ${episode.name}',
+    );
+    if (!mounted) return;
+    messenger.hideCurrentSnackBar();
+    _showEpisodeDownloadSnack(result.message, result.isOk);
+  }
+
+  /// Queues every episode of the currently selected season, one at a time.
+  Future<void> _downloadSeason() async {
+    var eps = List<Episode>.from(_episodes);
+    if (eps.isEmpty) {
+      eps = await ApiService.getSeasonEpisodes(
+          _currentMovie.id, _selectedSeasonNumber);
+      if (mounted) setState(() => _episodes = eps);
+    }
+    if (eps.isEmpty) {
+      _showEpisodeDownloadSnack(
+          'No episodes found for Season $_selectedSeasonNumber.', false);
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xF0131720),
+        margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+        content: Text(
+          'Queueing Season $_selectedSeasonNumber (${eps.length} episodes)...',
+          style: const TextStyle(
+              color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+    final result = await DownloadService().startSeasonDownload(
+      _currentMovie,
+      seasonNumber: _selectedSeasonNumber,
+      episodes: eps,
+    );
+    if (!mounted) return;
+    messenger.hideCurrentSnackBar();
+    _showEpisodeDownloadSnack(
+        result.message, result.started > 0 || result.already > 0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final isTv = _currentMovie.mediaType == 'tv';
@@ -578,7 +687,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                           child: ValueListenableBuilder<List<DownloadItem>>(
                             valueListenable: DownloadService().downloadsNotifier,
                             builder: (context, downloads, _) {
-                              final isDownloaded = downloads.any((d) => d.movie.id == _currentMovie.id && d.isCompleted);
+                              // Whole-title items only: a saved episode must
+                              // not flip the main Download button to 'Saved'.
+                              final isDownloaded = downloads.any((d) =>
+                                  d.movie.id == _currentMovie.id &&
+                                  d.isCompleted &&
+                                  !d.isEpisode);
                               return OutlinedButton.icon(
                                 icon: Icon(
                                   isDownloaded ? Icons.check_circle_rounded : Icons.file_download_outlined,
@@ -798,14 +912,42 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
 
                     // 3. TV SERIES SEASONS SECTION
                     if (isTv) ...[
-                      const Text(
-                        'SEASONS & EPISODES',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 1.0,
-                        ),
+                      Row(
+                        children: [
+                          const Text(
+                            'SEASONS & EPISODES',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.0,
+                            ),
+                          ),
+                          const Spacer(),
+                          TextButton.icon(
+                            onPressed: _downloadSeason,
+                            icon: const Icon(
+                              Icons.download_for_offline_outlined,
+                              color: Color(0xFF00E676),
+                              size: 16,
+                            ),
+                            label: const Text(
+                              'Download season',
+                              style: TextStyle(
+                                color: Color(0xFF00E676),
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 12),
 
@@ -969,6 +1111,48 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                                 ),
                               ),
                               const SizedBox(width: 8),
+                              ValueListenableBuilder<List<DownloadItem>>(
+                                valueListenable: DownloadService()
+                                    .downloadsNotifier,
+                                builder: (context, downloads, _) {
+                                  final epDownload = downloads
+                                      .where((d) =>
+                                          d.movie.id == _currentMovie.id &&
+                                          d.seasonNumber ==
+                                              ep.seasonNumber &&
+                                          d.episodeNumber ==
+                                              ep.episodeNumber)
+                                      .firstOrNull;
+                                  if (epDownload != null &&
+                                      epDownload.isCompleted) {
+                                    return const Icon(
+                                      Icons.check_circle_rounded,
+                                      color: Color(0xFF00E676),
+                                      size: 24,
+                                    );
+                                  }
+                                  if (epDownload != null &&
+                                      epDownload.isActive) {
+                                    return const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: Color(0xFFE50914),
+                                      ),
+                                    );
+                                  }
+                                  return IconButton(
+                                    icon: const Icon(
+                                      Icons.file_download_outlined,
+                                      color: Colors.white70,
+                                      size: 22,
+                                    ),
+                                    tooltip: 'Download episode',
+                                    onPressed: () => _downloadEpisode(ep),
+                                  );
+                                },
+                              ),
                               IconButton(
                                 icon: const Icon(Icons.play_circle_fill, color: Color(0xFFE50914), size: 30),
                                 onPressed: () => _playEpisode(ep),

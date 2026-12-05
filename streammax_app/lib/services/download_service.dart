@@ -42,8 +42,65 @@ class DownloadResult {
       outcome == DownloadOutcome.alreadyInProgress;
 }
 
+/// Honest summary of a full-season download queue: episodes with no direct
+/// MP4 source are listed by label, never silently skipped or faked.
+class SeasonDownloadResult {
+  final int seasonNumber;
+  final int total;
+  final int started;
+  final int already;
+  final List<String> unavailable;
+  final List<String> failed;
+  final bool blockedWifiOnly;
+
+  const SeasonDownloadResult({
+    required this.seasonNumber,
+    required this.total,
+    required this.started,
+    required this.already,
+    this.unavailable = const [],
+    this.failed = const [],
+    this.blockedWifiOnly = false,
+  });
+
+  /// One-line summary for a SnackBar: never claims episodes downloaded
+  /// when they did not.
+  String get message {
+    if (blockedWifiOnly) {
+      return 'Wi-Fi Only download is enabled. Connect to Wi-Fi or turn it off in Profile Settings.';
+    }
+    final parts = <String>[];
+    if (started > 0) {
+      parts.add(
+          '$started episode${started == 1 ? '' : 's'} queued for Season $seasonNumber');
+    }
+    if (already > 0) parts.add('$already already saved');
+    if (unavailable.isNotEmpty) {
+      parts.add(
+          '${unavailable.length} unavailable (no direct MP4): ${unavailable.join(', ')}');
+    }
+    if (failed.isNotEmpty) {
+      parts.add('${failed.length} failed: ${failed.join(', ')}');
+    }
+    if (parts.isEmpty) return 'Nothing to download for Season $seasonNumber.';
+    return parts.join(' • ');
+  }
+}
+
 class DownloadItem {
   final Movie movie;
+
+  /// Season/episode identity. Null for whole-movie downloads: an episode
+  /// download is a separate item from the movie itself and from every other
+  /// episode of the same series. Previously everything was keyed by movie.id
+  /// alone, so two episodes of one series collided on the same id and the
+  /// same `movie_<id>.mp4` file.
+  final int? seasonNumber;
+  final int? episodeNumber;
+
+  /// Full episode label as shown to the user, e.g. 'S1 E2: Episode Name'.
+  final String? episodeTitle;
+
   double progress; // 0.0 to 1.0
   bool isCompleted;
   DownloadStatus status;
@@ -57,6 +114,9 @@ class DownloadItem {
 
   DownloadItem({
     required this.movie,
+    this.seasonNumber,
+    this.episodeNumber,
+    this.episodeTitle,
     this.progress = 0.0,
     this.isCompleted = false,
     DownloadStatus? status,
@@ -70,6 +130,36 @@ class DownloadItem {
   }) : status = status ??
             (isCompleted ? DownloadStatus.completed : DownloadStatus.resolving);
 
+  bool get isEpisode => seasonNumber != null && episodeNumber != null;
+
+  /// Identity key used for lookups, active-task tracking and the file name.
+  static String keyFor(int movieId, {int? season, int? episode}) =>
+      (season != null && episode != null)
+          ? '${movieId}_s${season}e$episode'
+          : '$movieId';
+
+  String get key =>
+      keyFor(movie.id, season: seasonNumber, episode: episodeNumber);
+
+  /// Base file name (without extension) for this item.
+  static String fileBaseFor(int movieId, {int? season, int? episode}) =>
+      'movie_${keyFor(movieId, season: season, episode: episode)}';
+
+  String get fileBase =>
+      fileBaseFor(movie.id, season: seasonNumber, episode: episodeNumber);
+
+  /// Title shown in My Downloads. Episodes show the show title plus their
+  /// season/episode label so they are distinguishable at a glance. The
+  /// stored [movie] keeps the original show title, so MovieBox search on
+  /// resume/retry still matches the right title.
+  String get displayTitle {
+    if (!isEpisode) return movie.title;
+    final label = episodeTitle != null && episodeTitle!.isNotEmpty
+        ? episodeTitle!
+        : 'Season $seasonNumber Episode $episodeNumber';
+    return '${movie.title} — $label';
+  }
+
   bool get isFailed => status == DownloadStatus.failed;
   bool get isPaused => status == DownloadStatus.paused;
   bool get isActive =>
@@ -77,6 +167,9 @@ class DownloadItem {
 
   Map<String, dynamic> toJson() => {
         'movie': movie.toJson(),
+        'seasonNumber': seasonNumber,
+        'episodeNumber': episodeNumber,
+        'episodeTitle': episodeTitle,
         'progress': progress,
         'isCompleted': isCompleted,
         'status': status.name,
@@ -111,6 +204,9 @@ class DownloadItem {
 
     return DownloadItem(
       movie: Movie.fromJson(json['movie'] as Map<String, dynamic>),
+      seasonNumber: (json['seasonNumber'] as num?)?.toInt(),
+      episodeNumber: (json['episodeNumber'] as num?)?.toInt(),
+      episodeTitle: json['episodeTitle'] as String?,
       progress: isDone
           ? 1.0
           : ((json['progress'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0),
@@ -160,7 +256,7 @@ class DownloadService {
   List<DownloadItem> get items => downloadsNotifier.value;
   bool _isInitialized = false;
 
-  final Map<int, _ActiveDownloadTask> _activeTasks = {};
+  final Map<String, _ActiveDownloadTask> _activeTasks = {};
 
   /// Optional directory override for deterministic unit testing without path_provider platform channel.
   Directory? testDownloadDirectory;
@@ -211,8 +307,28 @@ class DownloadService {
         ct.contains('application/xml')) {
       return false;
     }
+    // HLS playlists (application/vnd.apple.mpegurl / application/x-mpegURL)
+    // are streaming playlists, not downloadable media: saving one as .mp4
+    // produces a corrupt file, so reject them here too.
+    if (ct.contains('mpegurl')) {
+      return false;
+    }
     return true;
   }
+
+  /// True when [rawUrl] points at an HLS playlist (.m3u8/.m3u). Playlists
+  /// are not downloadable media, so they are rejected as a download source
+  /// instead of being saved as a .mp4 file.
+  static bool isHlsPlaylistUrl(String? rawUrl) {
+    if (rawUrl == null) return false;
+    final clean =
+        rawUrl.split('#referer=').first.split('?').first.trim().toLowerCase();
+    return clean.endsWith('.m3u8') || clean.endsWith('.m3u');
+  }
+
+  static String _noDirectMp4Message(bool isEpisode) => isEpisode
+      ? 'No direct MP4 source for this episode (only a streaming playlist was found).'
+      : 'No direct MP4 source for this title (only a streaming playlist was found).';
 
   /// Initialize and load saved downloads from local persistent storage.
   Future<void> init() async {
@@ -547,16 +663,27 @@ class DownloadService {
   }
 
   /// Starts or resumes a real persistent download. Returns an accurate [DownloadResult].
+  /// Pass [season]/[episode] (+ [episodeTitle] label, e.g. 'S1 E2: Name')
+  /// to download one episode of a series: it becomes a separate item with
+  /// its own file (`movie_<id>_s<season>e<episode>.mp4`) and MovieBox is
+  /// asked for that exact episode instead of always resolving S1E1.
   Future<DownloadResult> startDownload(
     Movie movie, {
     String? downloadUrl,
     String? customTitle,
     String? customSize,
     bool ignoreWifiCheck = false,
+    int? season,
+    int? episode,
+    String? episodeTitle,
   }) async {
-    // 1. Check duplicates / already completed
+    final isEpisode = season != null && episode != null;
+    final itemKey =
+        DownloadItem.keyFor(movie.id, season: season, episode: episode);
+
+    // 1. Check duplicates / already completed (keyed by full episode identity)
     final existing =
-        items.where((item) => item.movie.id == movie.id).firstOrNull;
+        items.where((item) => item.key == itemKey).firstOrNull;
     if (existing != null) {
       if (existing.isCompleted &&
           existing.localPath != null &&
@@ -567,7 +694,7 @@ class DownloadService {
           message: 'Already saved offline in My Downloads.',
         );
       }
-      if (existing.isActive && _activeTasks.containsKey(movie.id)) {
+      if (existing.isActive && _activeTasks.containsKey(itemKey)) {
         return const DownloadResult(
           outcome: DownloadOutcome.alreadyInProgress,
           message: 'Download is already in progress.',
@@ -579,7 +706,7 @@ class DownloadService {
           (existing.isCompleted &&
               (existing.localPath == null ||
                   !File(existing.localPath!).existsSync()))) {
-        await removeDownload(movie.id);
+        await removeDownload(movie.id, season: season, episode: episode);
       }
     }
 
@@ -595,13 +722,19 @@ class DownloadService {
       }
     }
 
+    // Episodes keep the original show title on the stored Movie (MovieBox
+    // searches by it on resume/retry); the episode label is shown via
+    // DownloadItem.displayTitle instead.
     final displayMovie =
-        customTitle != null ? movie.copyWith(title: customTitle) : movie;
+        !isEpisode && customTitle != null ? movie.copyWith(title: customTitle) : movie;
 
     final item = existing != null && existing.status == DownloadStatus.paused
         ? existing
         : DownloadItem(
             movie: displayMovie,
+            seasonNumber: season,
+            episodeNumber: episode,
+            episodeTitle: episodeTitle,
             status: DownloadStatus.resolving,
             speed: 'Resolving source...',
             size: customSize ?? 'Checking...',
@@ -619,7 +752,7 @@ class DownloadService {
     await _saveToStorage();
 
     FirebaseService().logDownloadStart(
-      title: displayMovie.title,
+      title: item.displayTitle,
       id: displayMovie.id.toString(),
     );
 
@@ -670,6 +803,8 @@ class DownloadService {
             year: movie.year,
             tmdbId: movie.id > 0 ? movie.id : null,
             isTv: movie.mediaType == 'tv',
+            season: season ?? 1,
+            episode: episode ?? 1,
             preferHindi: movie.prefersHindiDubByDefault,
             preferredQuality: SettingsService().defaultQuality,
           ).timeout(const Duration(seconds: 12), onTimeout: () => null);
@@ -737,7 +872,23 @@ class DownloadService {
         item.progress = 0.0;
         item.speed = 'Unavailable';
         item.errorMessage =
-            'No authorized direct download source found for "${displayMovie.title}".';
+            'No authorized direct download source found for "${item.displayTitle}".';
+        _notify();
+        await _saveToStorage();
+        return DownloadResult(
+          outcome: DownloadOutcome.noSourceAvailable,
+          message: item.errorMessage!,
+        );
+      }
+
+      // Never save an HLS playlist as a video file: a .m3u8 URL is a
+      // streaming playlist, not downloadable media.
+      if (isHlsPlaylistUrl(cleanVideoSource)) {
+        item.status = DownloadStatus.failed;
+        item.isCompleted = false;
+        item.progress = 0.0;
+        item.speed = 'Unavailable';
+        item.errorMessage = _noDirectMp4Message(isEpisode);
         _notify();
         await _saveToStorage();
         return DownloadResult(
@@ -749,7 +900,7 @@ class DownloadService {
       item.sourceUrl = videoSource;
       final uri = Uri.parse(cleanVideoSource);
       final ext = uri.path.toLowerCase().endsWith('.mkv') ? 'mkv' : 'mp4';
-      final finalPath = '${saveDir.path}/movie_${movie.id}.$ext';
+      final finalPath = '${saveDir.path}/${item.fileBase}.$ext';
       final partPath = '$finalPath.part';
       final partFile = File(partPath);
 
@@ -762,7 +913,7 @@ class DownloadService {
 
       final client = http.Client();
       final task = _ActiveDownloadTask(client);
-      _activeTasks[movie.id] = task;
+      _activeTasks[itemKey] = task;
 
       final request = http.Request('GET', uri);
       request.headers['User-Agent'] = _webHeaders['User-Agent']!;
@@ -779,17 +930,25 @@ class DownloadService {
       final contentType = response.headers['content-type'];
       if (!isValidMediaResponse(response.statusCode, contentType)) {
         client.close();
-        _activeTasks.remove(movie.id);
+        _activeTasks.remove(itemKey);
         item.status = DownloadStatus.failed;
         item.isCompleted = false;
         item.speed = 'HTTP ${response.statusCode}';
-        item.errorMessage = response.statusCode >= 400
-            ? 'Server returned HTTP ${response.statusCode}.'
-            : 'Invalid media content-type ($contentType).';
+        // A streaming playlist slipped through as a media URL: report it
+        // honestly as "no direct MP4" instead of a generic failure.
+        final isHlsContent =
+            (contentType ?? '').toLowerCase().contains('mpegurl');
+        item.errorMessage = isHlsContent
+            ? _noDirectMp4Message(isEpisode)
+            : response.statusCode >= 400
+                ? 'Server returned HTTP ${response.statusCode}.'
+                : 'Invalid media content-type ($contentType).';
         _notify();
         await _saveToStorage();
         return DownloadResult(
-          outcome: DownloadOutcome.failed,
+          outcome: isHlsContent
+              ? DownloadOutcome.noSourceAvailable
+              : DownloadOutcome.failed,
           message: item.errorMessage!,
         );
       }
@@ -810,7 +969,7 @@ class DownloadService {
         if (freeBytes != null &&
             freeBytes < (expectedTotalBytes - resumeOffset + 10 * 1024 * 1024)) {
           client.close();
-          _activeTasks.remove(movie.id);
+          _activeTasks.remove(itemKey);
           item.status = DownloadStatus.failed;
           item.isCompleted = false;
           item.speed = 'Low Storage';
@@ -866,7 +1025,7 @@ class DownloadService {
           }
         },
         onDone: () async {
-          await _closeTaskHandles(movie.id, task);
+          await _closeTaskHandles(itemKey, task);
           if (task.cancelRequested) {
             await _safeDeleteFile(partFile);
             if (!completer.isCompleted) {
@@ -938,7 +1097,7 @@ class DownloadService {
           }
         },
         onError: (e) async {
-          await _closeTaskHandles(movie.id, task);
+          await _closeTaskHandles(itemKey, task);
           item.status = DownloadStatus.failed;
           item.isCompleted = false;
           item.speed = 'Connection Lost';
@@ -962,7 +1121,7 @@ class DownloadService {
       );
     } catch (e) {
       debugPrint('[DownloadService] Download error: $e');
-      _activeTasks.remove(movie.id);
+      _activeTasks.remove(itemKey);
       item.status = DownloadStatus.failed;
       item.isCompleted = false;
       item.speed = 'Failed';
@@ -976,13 +1135,69 @@ class DownloadService {
     }
   }
 
-  Future<void> _closeTaskHandles(int movieId, _ActiveDownloadTask task) async {
+  /// Queues every episode of one season for download, one at a time: each
+  /// episode's source is resolved (MovieBox with the right season/episode,
+  /// then providers) before the next one starts. The byte downloads then
+  /// run concurrently as independent items in My Downloads, like any other
+  /// download. Returns an honest per-episode summary — episodes with no
+  /// direct MP4 source are listed, never silently skipped or faked.
+  Future<SeasonDownloadResult> startSeasonDownload(
+    Movie movie, {
+    required int seasonNumber,
+    required List<Episode> episodes,
+  }) async {
+    var started = 0;
+    var already = 0;
+    final unavailable = <String>[];
+    final failed = <String>[];
+    var blocked = false;
+    var stopQueue = false;
+
+    for (final ep in episodes) {
+      final label = 'S$seasonNumber E${ep.episodeNumber}';
+      final result = await startDownload(
+        movie,
+        season: seasonNumber,
+        episode: ep.episodeNumber,
+        episodeTitle: '$label: ${ep.name}',
+      );
+      switch (result.outcome) {
+        case DownloadOutcome.started:
+          started++;
+        case DownloadOutcome.alreadyCompleted:
+        case DownloadOutcome.alreadyInProgress:
+          already++;
+        case DownloadOutcome.noSourceAvailable:
+          unavailable.add(label);
+        case DownloadOutcome.blockedWifiOnly:
+          blocked = true;
+        case DownloadOutcome.insufficientStorage:
+          failed.add('$label (low storage)');
+          stopQueue = true;
+        case DownloadOutcome.failed:
+          failed.add(label);
+      }
+      if (blocked || stopQueue) break;
+    }
+
+    return SeasonDownloadResult(
+      seasonNumber: seasonNumber,
+      total: episodes.length,
+      started: started,
+      already: already,
+      unavailable: unavailable,
+      failed: failed,
+      blockedWifiOnly: blocked,
+    );
+  }
+
+  Future<void> _closeTaskHandles(String itemKey, _ActiveDownloadTask task) async {
     try {
       await task.sink?.flush();
       await task.sink?.close();
     } catch (_) {}
     task.client.close();
-    _activeTasks.remove(movieId);
+    _activeTasks.remove(itemKey);
   }
 
   static Future<void> _safeDeleteFile(File f) async {
@@ -1008,13 +1223,14 @@ class DownloadService {
     return fmt(received);
   }
 
-  Future<void> pauseDownload(int movieId) async {
-    final task = _activeTasks[movieId];
-    final item = items.where((i) => i.movie.id == movieId).firstOrNull;
+  Future<void> pauseDownload(int movieId, {int? season, int? episode}) async {
+    final key = DownloadItem.keyFor(movieId, season: season, episode: episode);
+    final task = _activeTasks[key];
+    final item = items.where((i) => i.key == key).firstOrNull;
     if (task != null) {
       task.pauseRequested = true;
       await task.subscription?.cancel();
-      await _closeTaskHandles(movieId, task);
+      await _closeTaskHandles(key, task);
     }
     if (item != null && !item.isCompleted) {
       item.status = DownloadStatus.paused;
@@ -1024,8 +1240,10 @@ class DownloadService {
     }
   }
 
-  Future<DownloadResult> resumeDownload(int movieId) async {
-    final item = items.where((i) => i.movie.id == movieId).firstOrNull;
+  Future<DownloadResult> resumeDownload(int movieId,
+      {int? season, int? episode}) async {
+    final key = DownloadItem.keyFor(movieId, season: season, episode: episode);
+    final item = items.where((i) => i.key == key).firstOrNull;
     if (item == null) {
       return const DownloadResult(
         outcome: DownloadOutcome.failed,
@@ -1035,11 +1253,16 @@ class DownloadService {
     return startDownload(
       item.movie,
       downloadUrl: item.sourceUrl,
+      season: item.seasonNumber,
+      episode: item.episodeNumber,
+      episodeTitle: item.episodeTitle,
     );
   }
 
-  Future<DownloadResult> retryDownload(int movieId) async {
-    final item = items.where((i) => i.movie.id == movieId).firstOrNull;
+  Future<DownloadResult> retryDownload(int movieId,
+      {int? season, int? episode}) async {
+    final key = DownloadItem.keyFor(movieId, season: season, episode: episode);
+    final item = items.where((i) => i.key == key).firstOrNull;
     if (item == null) {
       return const DownloadResult(
         outcome: DownloadOutcome.failed,
@@ -1048,33 +1271,44 @@ class DownloadService {
     }
     final movie = item.movie;
     final src = item.sourceUrl;
+    final epSeason = item.seasonNumber;
+    final epNumber = item.episodeNumber;
+    final epTitle = item.episodeTitle;
     final freshUrl =
         (src != null && src.contains('hakunaymatata.com')) ? null : src;
-    await removeDownload(movieId);
-    return startDownload(movie, downloadUrl: freshUrl);
+    await removeDownload(movieId, season: epSeason, episode: epNumber);
+    return startDownload(
+      movie,
+      downloadUrl: freshUrl,
+      season: epSeason,
+      episode: epNumber,
+      episodeTitle: epTitle,
+    );
   }
 
-  Future<void> cancelDownload(int movieId) async {
-    final task = _activeTasks[movieId];
+  Future<void> cancelDownload(int movieId, {int? season, int? episode}) async {
+    final key = DownloadItem.keyFor(movieId, season: season, episode: episode);
+    final task = _activeTasks[key];
     if (task != null) {
       task.cancelRequested = true;
       await task.subscription?.cancel();
-      await _closeTaskHandles(movieId, task);
+      await _closeTaskHandles(key, task);
     }
-    await removeDownload(movieId);
+    await removeDownload(movieId, season: season, episode: episode);
   }
 
   /// Remove downloaded item and safely clean up final or `.part` files on storage.
-  Future<void> removeDownload(int movieId) async {
-    final task = _activeTasks[movieId];
+  Future<void> removeDownload(int movieId, {int? season, int? episode}) async {
+    final key = DownloadItem.keyFor(movieId, season: season, episode: episode);
+    final task = _activeTasks[key];
     if (task != null) {
       task.cancelRequested = true;
       await task.subscription?.cancel();
-      await _closeTaskHandles(movieId, task);
+      await _closeTaskHandles(key, task);
     }
 
     final itemToRemove =
-        items.where((item) => item.movie.id == movieId).firstOrNull;
+        items.where((item) => item.key == key).firstOrNull;
     if (itemToRemove?.localPath != null) {
       await _safeDeleteFile(File(itemToRemove!.localPath!));
       await _safeDeleteFile(File('${itemToRemove.localPath!}.part'));
@@ -1082,12 +1316,14 @@ class DownloadService {
 
     try {
       final saveDir = await _getSaveDirectory();
-      await _safeDeleteFile(File('${saveDir.path}/movie_$movieId.mp4.part'));
-      await _safeDeleteFile(File('${saveDir.path}/movie_$movieId.mkv.part'));
+      final base =
+          DownloadItem.fileBaseFor(movieId, season: season, episode: episode);
+      await _safeDeleteFile(File('${saveDir.path}/$base.mp4.part'));
+      await _safeDeleteFile(File('${saveDir.path}/$base.mkv.part'));
     } catch (_) {}
 
     downloadsNotifier.value =
-        items.where((item) => item.movie.id != movieId).toList();
+        items.where((item) => item.key != key).toList();
     await _saveToStorage();
   }
 }

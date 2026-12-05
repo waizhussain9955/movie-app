@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import '../../models/movie.dart';
 import '../../services/api_service.dart';
+import '../../services/download_service.dart';
 
 void showEpisodeSelectionSheet({
   required BuildContext context,
+  required Movie movie,
   required int movieId,
   required int seasonNumber,
   required List<Episode>? initialEpisodes,
@@ -165,8 +167,78 @@ void showEpisodeSelectionSheet({
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
-                              trailing: isCurrent
-                                  ? Container(
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ValueListenableBuilder<List<DownloadItem>>(
+                                    valueListenable: DownloadService()
+                                        .downloadsNotifier,
+                                    builder: (context, downloads, _) {
+                                      final epDownload = downloads
+                                          .where((d) =>
+                                              d.movie.id == movie.id &&
+                                              d.seasonNumber ==
+                                                  seasonNumber &&
+                                              d.episodeNumber ==
+                                                  ep.episodeNumber)
+                                          .firstOrNull;
+                                      if (epDownload != null &&
+                                          epDownload.isCompleted) {
+                                        return const Icon(
+                                          Icons.check_circle_rounded,
+                                          color: Color(0xFF00E676),
+                                          size: 20,
+                                        );
+                                      }
+                                      if (epDownload != null &&
+                                          epDownload.isActive) {
+                                        return const SizedBox(
+                                          width: 18,
+                                          height: 18,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Color(0xFFE50914),
+                                          ),
+                                        );
+                                      }
+                                      return IconButton(
+                                        icon: const Icon(
+                                          Icons.file_download_outlined,
+                                          color: Colors.white70,
+                                          size: 20,
+                                        ),
+                                        tooltip: 'Download episode',
+                                        onPressed: () async {
+                                          final messenger =
+                                              ScaffoldMessenger.of(ctx);
+                                          final result = await DownloadService()
+                                              .startDownload(
+                                            movie,
+                                            season: seasonNumber,
+                                            episode: ep.episodeNumber,
+                                            episodeTitle:
+                                                'S$seasonNumber E${ep.episodeNumber}: ${ep.name}',
+                                          );
+                                          if (modalCtx.mounted) {
+                                            messenger.showSnackBar(
+                                              SnackBar(
+                                                content:
+                                                    Text(result.message),
+                                                backgroundColor: result.isOk
+                                                    ? const Color(0xFF131720)
+                                                    : const Color(0xFFE50914),
+                                                duration:
+                                                    const Duration(seconds: 4),
+                                              ),
+                                            );
+                                          }
+                                        },
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(width: 2),
+                                  if (isCurrent)
+                                    Container(
                                       padding: const EdgeInsets.symmetric(
                                           horizontal: 8, vertical: 3),
                                       decoration: BoxDecoration(
@@ -182,8 +254,11 @@ void showEpisodeSelectionSheet({
                                         ),
                                       ),
                                     )
-                                  : const Icon(Icons.play_circle_outline,
-                                      color: Colors.white54, size: 20),
+                                  else
+                                    const Icon(Icons.play_circle_outline,
+                                        color: Colors.white54, size: 20),
+                                ],
+                              ),
                               onTap: () {
                                 Navigator.pop(ctx);
                                 onSelectEpisode(ep);

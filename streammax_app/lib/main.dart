@@ -337,7 +337,7 @@ class RealDownloadsTab extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            movie.title,
+                            item.displayTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -405,7 +405,7 @@ class RealDownloadsTab extends StatelessWidget {
                             icon: const Icon(Icons.delete_outline_rounded, color: Color(0xFF7E8695), size: 22),
                             tooltip: 'Delete Download',
                             onPressed: () {
-                              DownloadService().removeDownload(movie.id);
+                              DownloadService().removeDownload(movie.id, season: item.seasonNumber, episode: item.episodeNumber);
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
                                   content: Text('Download removed.'),
@@ -424,12 +424,12 @@ class RealDownloadsTab extends StatelessWidget {
                           IconButton(
                             icon: const Icon(Icons.refresh_rounded, color: Colors.amber, size: 24),
                             tooltip: 'Retry Download',
-                            onPressed: () => DownloadService().retryDownload(movie.id),
+                            onPressed: () => DownloadService().retryDownload(movie.id, season: item.seasonNumber, episode: item.episodeNumber),
                           ),
                           IconButton(
                             icon: const Icon(Icons.close, color: Colors.grey, size: 20),
                             tooltip: 'Remove',
-                            onPressed: () => DownloadService().removeDownload(movie.id),
+                            onPressed: () => DownloadService().removeDownload(movie.id, season: item.seasonNumber, episode: item.episodeNumber),
                           ),
                         ],
                       )
@@ -440,12 +440,12 @@ class RealDownloadsTab extends StatelessWidget {
                           IconButton(
                             icon: const Icon(Icons.play_arrow_rounded, color: Color(0xFF00E676), size: 26),
                             tooltip: 'Resume Download',
-                            onPressed: () => DownloadService().resumeDownload(movie.id),
+                            onPressed: () => DownloadService().resumeDownload(movie.id, season: item.seasonNumber, episode: item.episodeNumber),
                           ),
                           IconButton(
                             icon: const Icon(Icons.close, color: Colors.grey, size: 20),
                             tooltip: 'Cancel Download',
-                            onPressed: () => DownloadService().cancelDownload(movie.id),
+                            onPressed: () => DownloadService().cancelDownload(movie.id, season: item.seasonNumber, episode: item.episodeNumber),
                           ),
                         ],
                       )
@@ -456,12 +456,12 @@ class RealDownloadsTab extends StatelessWidget {
                           IconButton(
                             icon: const Icon(Icons.pause_rounded, color: Colors.white70, size: 22),
                             tooltip: 'Pause Download',
-                            onPressed: () => DownloadService().pauseDownload(movie.id),
+                            onPressed: () => DownloadService().pauseDownload(movie.id, season: item.seasonNumber, episode: item.episodeNumber),
                           ),
                           IconButton(
                             icon: const Icon(Icons.close, color: Colors.grey, size: 20),
                             tooltip: 'Cancel Download',
-                            onPressed: () => DownloadService().cancelDownload(movie.id),
+                            onPressed: () => DownloadService().cancelDownload(movie.id, season: item.seasonNumber, episode: item.episodeNumber),
                           ),
                         ],
                       ),

@@ -12,6 +12,7 @@ import '../services/player/stream_resolver_service.dart';
 import '../services/player/webview_player_service.dart';
 import '../utils/player/player_html_templates.dart';
 import '../widgets/player/audio_selection_sheet.dart';
+import '../widgets/player/download_server_sheet.dart';
 import '../widgets/player/episode_selection_sheet.dart';
 import '../widgets/player/player_controls.dart';
 import '../widgets/player/player_error_view.dart';
@@ -303,22 +304,47 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
 
     final file = File(localPath);
-    final streamUrl = await _webPlayerService.startOfflineLoopback(file);
-    if (streamUrl == null) {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _allMirrorsExhausted = true;
-          _lastErrorReason = 'Offline file missing or empty. Please redownload.';
-        });
+    final isHls = localPath.toLowerCase().endsWith('.m3u8');
+    String? streamUrl;
+    String html;
+    if (isHls) {
+      // Downloaded HLS: serve the whole folder (playlist + segments) so
+      // the player can fetch the playlist and every segment.
+      streamUrl =
+          await _webPlayerService.startOfflineHlsLoopback(file.parent);
+      if (streamUrl == null) {
+        if (mounted) {
+          setState(() {
+            _isLoading = false;
+            _allMirrorsExhausted = true;
+            _lastErrorReason =
+                'Offline playlist missing or empty. Please redownload.';
+          });
+        }
+        return;
       }
-      return;
+      html = PlayerHtmlTemplates.buildOfflineHlsPlayerHtml(
+        title: widget.movie.title,
+        streamUrl: streamUrl,
+      );
+    } else {
+      streamUrl = await _webPlayerService.startOfflineLoopback(file);
+      if (streamUrl == null) {
+        if (mounted) {
+          setState(() {
+            _isLoading = false;
+            _allMirrorsExhausted = true;
+            _lastErrorReason =
+                'Offline file missing or empty. Please redownload.';
+          });
+        }
+        return;
+      }
+      html = PlayerHtmlTemplates.buildOfflinePlayerHtml(
+        title: widget.movie.title,
+        streamUrl: streamUrl,
+      );
     }
-
-    final html = PlayerHtmlTemplates.buildOfflinePlayerHtml(
-      title: widget.movie.title,
-      streamUrl: streamUrl,
-    );
 
     _webController.setNavigationDelegate(
       NavigationDelegate(
@@ -347,6 +373,160 @@ class _PlayerScreenState extends State<PlayerScreen> {
     await _webController.loadHtmlString(
       html,
       baseUrl: streamUrl.substring(0, streamUrl.lastIndexOf('/') + 1),
+    );
+  }
+
+  /// Best-effort capture of the stream URL the WebView is actually playing:
+  /// the .m3u8 / .mp4 behind the current embed server. Embed players load
+  /// their media inside the page, so the URL is not in the server list.
+  /// Returns null when nothing can be read (e.g. the video lives inside a
+  /// nested cross-origin iframe) — the caller then falls back to the
+  /// server-based resolver.
+  Future<String?> _capturePlayingStreamUrl() async {
+    try {
+      final raw = await _webController.runJavaScriptReturningResult(r'''
+(function(){
+  var found = [];
+  function add(u){ if(u && typeof u === 'string' && found.indexOf(u) === -1) found.push(u); }
+  try {
+    var vids = document.querySelectorAll('video');
+    for (var j = 0; j < vids.length; j++) { add(vids[j].currentSrc); add(vids[j].src); }
+  } catch(e) {}
+  try {
+    var entries = performance.getEntriesByType('resource') || [];
+    for (var i = 0; i < entries.length; i++) {
+      var n = entries[i].name || '';
+      if (n.indexOf('.m3u8') !== -1 || n.indexOf('.mp4') !== -1) add(n);
+    }
+  } catch(e) {}
+  // The playing <video> element's own source is the strongest signal;
+  // otherwise take the most recently fetched HLS playlist, then an MP4.
+  // Bare .ts segments are useless alone: they cannot rebuild the playlist.
+  var hls = null, mp4 = null;
+  for (var k = 0; k < found.length; k++) {
+    var u = found[k].split('#')[0].split('?')[0].toLowerCase();
+    if (u.indexOf('.m3u8') !== -1) { hls = found[k]; }
+    else if (u.indexOf('.mp4') !== -1) { if (!mp4) mp4 = found[k]; }
+  }
+  return hls || mp4 || '';
+})()
+''');
+      final url = (raw as String?)?.trim() ?? '';
+      if (url.isEmpty) return null;
+      return DownloadService.isValidHttpUrl(url) ? url : null;
+    } catch (e) {
+      debugPrint('[PlayerScreen] Stream capture failed: $e');
+      return null;
+    }
+  }
+
+  /// Downloads the episode currently playing, from the server it is playing
+  /// on. Opens the server picker with the playing server marked; picking it
+  /// first tries to capture the live stream URL from the WebView (that is
+  /// what the user asked for: download what is playing), then falls back
+  /// to the server-based resolver. Picking another server downloads from
+  /// that one; Auto keeps the old MovieBox / providers fallback.
+  Future<void> _downloadCurrentServer() async {
+    if (_isOfflineMode || _currentServers.isEmpty) return;
+    final currentIndex = _selectedServerIndex;
+    await showDownloadServerSheet(
+      context: context,
+      servers: _currentServers,
+      currentServerIndex: currentIndex,
+      onSelectServer: (server, index) async {
+        if (!mounted) return;
+        final messenger = ScaffoldMessenger.of(context);
+        final isTv = widget.movie.mediaType == 'tv';
+        final season = isTv ? (widget.seasonNumber ?? 1) : null;
+        final episode = isTv
+            ? (_currentEpisodeNumber ?? widget.episodeNumber ?? 1)
+            : null;
+        final epTitle = _currentEpisodeTitle ?? widget.episodeTitle;
+        messenger.showSnackBar(
+          const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: Color(0xF0131720),
+            margin: EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+            content: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Color(0xFFE50914)),
+                ),
+                SizedBox(width: 10),
+                Text(
+                  'Resolving download...',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+            duration: Duration(seconds: 2),
+          ),
+        );
+        DownloadResult result;
+        if (server == null) {
+          result = await DownloadService().startDownload(
+            widget.movie,
+            season: season,
+            episode: episode,
+            episodeTitle: epTitle,
+          );
+        } else if (index == currentIndex) {
+          final captured = await _capturePlayingStreamUrl();
+          if (captured != null) {
+            result = await DownloadService().startDownload(
+              widget.movie,
+              downloadUrl: captured,
+              season: season,
+              episode: episode,
+              episodeTitle: epTitle,
+            );
+          } else {
+            result = await DownloadService().startDownloadFromServer(
+              widget.movie,
+              server,
+              season: season,
+              episode: episode,
+              episodeTitle: epTitle,
+              isHindiAudio: _isHindiAudio,
+            );
+          }
+        } else {
+          result = await DownloadService().startDownloadFromServer(
+            widget.movie,
+            server,
+            season: season,
+            episode: episode,
+            episodeTitle: epTitle,
+            isHindiAudio: _isHindiAudio,
+          );
+        }
+        if (!mounted) return;
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: result.isOk
+                ? const Color(0xFF131720)
+                : const Color(0xFFE50914),
+            margin: const EdgeInsets.symmetric(horizontal: 32, vertical: 20),
+            content: Text(
+              result.message,
+              style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600),
+            ),
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      },
     );
   }
 
@@ -957,6 +1137,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               if (mounted) setState(() => _episodes = eps);
                             },
                             onSelectEpisode: _switchEpisode,
+                            servers: _currentServers,
+                            currentServerIndex: _selectedServerIndex,
+                            isHindiAudio: _isHindiAudio,
                           ),
                         ),
                       IconButton(
@@ -965,6 +1148,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         tooltip: 'Cinema Mode',
                         onPressed: _toggleOrientation,
                       ),
+                      if (!_isOfflineMode)
+                        IconButton(
+                          icon: const Icon(Icons.file_download_outlined,
+                              color: Colors.white, size: 22),
+                          tooltip: 'Download from this server',
+                          onPressed: _downloadCurrentServer,
+                        ),
                       PopupMenuButton<String>(
                         icon: const Icon(Icons.more_vert_rounded,
                             color: Color(0xFF9EA3AE), size: 20),
@@ -1165,6 +1355,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           if (mounted) setState(() => _episodes = eps);
                         },
                         onSelectEpisode: _switchEpisode,
+                        servers: _currentServers,
+                        currentServerIndex: _selectedServerIndex,
+                        isHindiAudio: _isHindiAudio,
                       ),
                       onVolumeBrightnessTap: () => showVolumeBrightnessSheet(
                         context: context,
@@ -1179,6 +1372,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         selectedIndex: _selectedServerIndex,
                         onSelectServer: _switchServer,
                       ),
+                      onDownloadTap:
+                          _isOfflineMode ? null : _downloadCurrentServer,
                     ),
 
                   if (_contentNotFound && !_allMirrorsExhausted && !_isOfflineMode)

@@ -89,6 +89,87 @@ class WebViewPlayerService {
     return 'http://127.0.0.1:${_offlineServer!.port}/video.mp4';
   }
 
+  /// Starts a local loopback server for a downloaded HLS folder
+  /// (playlist.m3u8 + segments). Serves every file inside [dir] by its
+  /// relative path with the right content type, so hls.js / the native
+  /// player can fetch the playlist and its segments.
+  Future<String?> startOfflineHlsLoopback(
+    Directory dir, {
+    String playlistFile = 'playlist.m3u8',
+  }) async {
+    final playlist = File('${dir.path}/$playlistFile');
+    if (!playlist.existsSync() || playlist.lengthSync() <= 0) {
+      return null;
+    }
+
+    await stopOfflineLoopback();
+
+    final basePath = dir.absolute.path;
+    _offlineServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _offlineServer!.listen((HttpRequest request) async {
+      try {
+        final rel = request.uri.pathSegments.join('/');
+        if (rel.isEmpty || rel.contains('..')) {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+          return;
+        }
+        final file = File('$basePath/$rel');
+        if (!file.existsSync()) {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+          return;
+        }
+
+        final lower = rel.toLowerCase();
+        final ContentType contentType;
+        if (lower.endsWith('.m3u8') || lower.endsWith('.m3u')) {
+          contentType = ContentType('application', 'vnd.apple.mpegurl');
+        } else if (lower.endsWith('.ts')) {
+          contentType = ContentType('video', 'mp2t');
+        } else if (lower.endsWith('.mp4')) {
+          contentType = ContentType('video', 'mp4');
+        } else if (lower.endsWith('.aac')) {
+          contentType = ContentType('audio', 'aac');
+        } else {
+          contentType = ContentType.binary;
+        }
+
+        final totalBytes = file.lengthSync();
+        request.response.headers.contentType = contentType;
+        request.response.headers.set('Accept-Ranges', 'bytes');
+        request.response.headers.set('Access-Control-Allow-Origin', '*');
+
+        final rangeHeader = request.headers.value('range');
+        if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
+          final parts = rangeHeader.substring(6).split('-');
+          final start = (int.tryParse(parts[0]) ?? 0).clamp(0, totalBytes - 1);
+          final end = parts.length > 1 && parts[1].isNotEmpty
+              ? (int.tryParse(parts[1]) ?? (totalBytes - 1))
+                  .clamp(start, totalBytes - 1)
+              : (totalBytes - 1);
+          final contentLength = (end - start + 1).clamp(0, totalBytes);
+
+          request.response.statusCode = HttpStatus.partialContent;
+          request.response.headers
+              .set('Content-Range', 'bytes $start-$end/$totalBytes');
+          request.response.contentLength = contentLength;
+          await file.openRead(start, end + 1).pipe(request.response);
+        } else {
+          request.response.contentLength = totalBytes;
+          await file.openRead().pipe(request.response);
+        }
+      } catch (e) {
+        debugPrint('[WebViewPlayerService] HLS loopback error: $e');
+        try {
+          await request.response.close();
+        } catch (_) {}
+      }
+    });
+
+    return 'http://127.0.0.1:${_offlineServer!.port}/$playlistFile';
+  }
+
   Future<void> stopOfflineLoopback() async {
     try {
       await _offlineServer?.close(force: true);

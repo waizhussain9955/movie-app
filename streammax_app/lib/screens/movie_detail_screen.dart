@@ -7,6 +7,7 @@ import '../services/player/stream_resolver_service.dart';
 import 'player_screen.dart';
 import 'provider_search_screen.dart';
 import '../services/firebase_service.dart';
+import '../widgets/player/download_server_sheet.dart';
 
 class MovieDetailScreen extends StatefulWidget {
   final Movie movie;
@@ -224,52 +225,85 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   }
 
   /// Downloads one episode as its own offline item
-  /// (`movie_<id>_s<season>e<episode>.mp4` in My Downloads).
+  /// (`movie_<id>_s<season>e<episode>.mp4` in My Downloads). The user picks
+  /// the server first: server URLs embed the episode, so the list is
+  /// generated for this exact episode. "Auto" keeps the old MovieBox /
+  /// providers fallback.
   Future<void> _downloadEpisode(Episode episode) async {
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: const Color(0xF0131720),
-        margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
-        content: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(
-                  strokeWidth: 2, color: Color(0xFFE50914)),
-            ),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                'Resolving S${episode.seasonNumber} E${episode.episodeNumber} download...',
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        duration: const Duration(seconds: 2),
-      ),
-    );
-    final result = await DownloadService().startDownload(
-      _currentMovie,
+    final servers = ApiService.generateServers(
+      _currentMovie.id,
+      isTv: _currentMovie.mediaType == 'tv',
       season: episode.seasonNumber,
       episode: episode.episodeNumber,
-      episodeTitle:
-          'S${episode.seasonNumber} E${episode.episodeNumber}: ${episode.name}',
+      isHindiAudio: _isHindiAudio,
+      originalLanguage: _currentMovie.originalLanguage,
     );
     if (!mounted) return;
-    messenger.hideCurrentSnackBar();
-    _showEpisodeDownloadSnack(result.message, result.isOk);
+    await showDownloadServerSheet(
+      context: context,
+      servers: servers,
+      currentServerIndex: -1,
+      onSelectServer: (server, index) async {
+        if (!mounted) return;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: const Color(0xF0131720),
+            margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+            content: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Color(0xFFE50914)),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(
+                    'Resolving S${episode.seasonNumber} E${episode.episodeNumber} download...',
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        final result = server == null
+            ? await DownloadService().startDownload(
+                _currentMovie,
+                season: episode.seasonNumber,
+                episode: episode.episodeNumber,
+                episodeTitle:
+                    'S${episode.seasonNumber} E${episode.episodeNumber}: ${episode.name}',
+              )
+            : await DownloadService().startDownloadFromServer(
+                _currentMovie,
+                server,
+                season: episode.seasonNumber,
+                episode: episode.episodeNumber,
+                episodeTitle:
+                    'S${episode.seasonNumber} E${episode.episodeNumber}: ${episode.name}',
+                isHindiAudio: _isHindiAudio,
+              );
+        if (!mounted) return;
+        messenger.hideCurrentSnackBar();
+        _showEpisodeDownloadSnack(result.message, result.isOk);
+      },
+    );
   }
 
   /// Queues every episode of the currently selected season, one at a time.
+  /// The user picks the server first (or Auto for the old fallback); the
+  /// same list position is regenerated for every episode, since server
+  /// URLs embed the episode number.
   Future<void> _downloadSeason() async {
     var eps = List<Episode>.from(_episodes);
     if (eps.isEmpty) {
@@ -282,29 +316,50 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           'No episodes found for Season $_selectedSeasonNumber.', false);
       return;
     }
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: const Color(0xF0131720),
-        margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
-        content: Text(
-          'Queueing Season $_selectedSeasonNumber (${eps.length} episodes)...',
-          style: const TextStyle(
-              color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
-        ),
-        duration: const Duration(seconds: 2),
-      ),
-    );
-    final result = await DownloadService().startSeasonDownload(
-      _currentMovie,
-      seasonNumber: _selectedSeasonNumber,
-      episodes: eps,
+    final firstEp = eps.first;
+    final servers = ApiService.generateServers(
+      _currentMovie.id,
+      isTv: _currentMovie.mediaType == 'tv',
+      season: _selectedSeasonNumber,
+      episode: firstEp.episodeNumber,
+      isHindiAudio: _isHindiAudio,
+      originalLanguage: _currentMovie.originalLanguage,
     );
     if (!mounted) return;
-    messenger.hideCurrentSnackBar();
-    _showEpisodeDownloadSnack(
-        result.message, result.started > 0 || result.already > 0);
+    await showDownloadServerSheet(
+      context: context,
+      servers: servers,
+      currentServerIndex: -1,
+      onSelectServer: (server, index) async {
+        if (!mounted) return;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            backgroundColor: const Color(0xF0131720),
+            margin: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+            content: Text(
+              'Queueing Season $_selectedSeasonNumber (${eps.length} episodes)...',
+              style: const TextStyle(
+                  color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+        final result = await DownloadService().startSeasonDownload(
+          _currentMovie,
+          seasonNumber: _selectedSeasonNumber,
+          episodes: eps,
+          server: server,
+          serverIndex: server == null ? null : index,
+          isHindiAudio: _isHindiAudio,
+        );
+        if (!mounted) return;
+        messenger.hideCurrentSnackBar();
+        _showEpisodeDownloadSnack(
+            result.message, result.started > 0 || result.already > 0);
+      },
+    );
   }
 
   @override

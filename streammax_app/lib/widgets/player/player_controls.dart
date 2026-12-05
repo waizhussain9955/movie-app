@@ -17,6 +17,7 @@ class PlayerLandscapeBar extends StatelessWidget {
   final VoidCallback onEpisodesTap;
   final VoidCallback onVolumeBrightnessTap;
   final VoidCallback onServerTap;
+  final VoidCallback? onDownloadTap;
 
   const PlayerLandscapeBar({
     super.key,
@@ -36,6 +37,7 @@ class PlayerLandscapeBar extends StatelessWidget {
     required this.onEpisodesTap,
     required this.onVolumeBrightnessTap,
     required this.onServerTap,
+    this.onDownloadTap,
   });
 
   @override
@@ -136,6 +138,15 @@ class PlayerLandscapeBar extends StatelessWidget {
                       icon: Icons.dns_rounded,
                       label: 'Mirror ${selectedServerIndex + 1}',
                       trailingIcon: Icons.arrow_drop_down,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  if (!isOfflineMode && onDownloadTap != null) ...[
+                    _ChipButton(
+                      onTap: onDownloadTap!,
+                      icon: Icons.file_download_outlined,
+                      iconColor: const Color(0xFF00E676),
+                      label: 'Download',
                     ),
                     const SizedBox(width: 8),
                   ],

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../models/movie.dart';
 import '../../services/api_service.dart';
 import '../../services/download_service.dart';
+import 'download_server_sheet.dart';
 
 void showEpisodeSelectionSheet({
   required BuildContext context,
@@ -12,6 +13,12 @@ void showEpisodeSelectionSheet({
   required int? currentEpisodeNumber,
   required ValueChanged<List<Episode>> onEpisodesLoaded,
   required ValueChanged<Episode> onSelectEpisode,
+  // The player's already-resolved servers for the CURRENT episode, with
+  // the playing server's index. Rows for other episodes regenerate their
+  // own server list (server URLs embed the episode number).
+  List<StreamServer>? servers,
+  int? currentServerIndex,
+  bool isHindiAudio = false,
 }) {
   List<Episode>? episodes = initialEpisodes;
   bool isLoading = false;
@@ -209,29 +216,77 @@ void showEpisodeSelectionSheet({
                                         ),
                                         tooltip: 'Download episode',
                                         onPressed: () async {
-                                          final messenger =
-                                              ScaffoldMessenger.of(ctx);
-                                          final result = await DownloadService()
-                                              .startDownload(
-                                            movie,
-                                            season: seasonNumber,
-                                            episode: ep.episodeNumber,
-                                            episodeTitle:
-                                                'S$seasonNumber E${ep.episodeNumber}: ${ep.name}',
+                                          final isCurrentRow =
+                                              ep.episodeNumber ==
+                                                  currentEpisodeNumber;
+                                          final displayServers =
+                                              (isCurrentRow &&
+                                                      servers != null &&
+                                                      servers!.isNotEmpty)
+                                                  ? servers!
+                                                  : ApiService.generateServers(
+                                                      movie.id,
+                                                      isTv: true,
+                                                      season: seasonNumber,
+                                                      episode:
+                                                          ep.episodeNumber,
+                                                      isHindiAudio:
+                                                          isHindiAudio,
+                                                      originalLanguage: movie
+                                                          .originalLanguage,
+                                                    );
+                                          final playingIndex =
+                                              (isCurrentRow && servers != null)
+                                                  ? (currentServerIndex ?? -1)
+                                                  : -1;
+                                          await showDownloadServerSheet(
+                                            context: ctx,
+                                            servers: displayServers,
+                                            currentServerIndex: playingIndex,
+                                            onSelectServer:
+                                                (server, index) async {
+                                              final messenger =
+                                                  ScaffoldMessenger.of(ctx);
+                                              final result = server == null
+                                                  ? await DownloadService()
+                                                      .startDownload(
+                                                      movie,
+                                                      season: seasonNumber,
+                                                      episode:
+                                                          ep.episodeNumber,
+                                                      episodeTitle:
+                                                          'S$seasonNumber E${ep.episodeNumber}: ${ep.name}',
+                                                    )
+                                                  : await DownloadService()
+                                                      .startDownloadFromServer(
+                                                      movie,
+                                                      server,
+                                                      season: seasonNumber,
+                                                      episode:
+                                                          ep.episodeNumber,
+                                                      episodeTitle:
+                                                          'S$seasonNumber E${ep.episodeNumber}: ${ep.name}',
+                                                      isHindiAudio:
+                                                          isHindiAudio,
+                                                    );
+                                              if (modalCtx.mounted) {
+                                                messenger.showSnackBar(
+                                                  SnackBar(
+                                                    content: Text(
+                                                        result.message),
+                                                    backgroundColor:
+                                                        result.isOk
+                                                            ? const Color(
+                                                                0xFF131720)
+                                                            : const Color(
+                                                                0xFFE50914),
+                                                    duration: const Duration(
+                                                        seconds: 4),
+                                                  ),
+                                                );
+                                              }
+                                            },
                                           );
-                                          if (modalCtx.mounted) {
-                                            messenger.showSnackBar(
-                                              SnackBar(
-                                                content:
-                                                    Text(result.message),
-                                                backgroundColor: result.isOk
-                                                    ? const Color(0xFF131720)
-                                                    : const Color(0xFFE50914),
-                                                duration:
-                                                    const Duration(seconds: 4),
-                                              ),
-                                            );
-                                          }
                                         },
                                       );
                                     },

@@ -69,6 +69,88 @@ class PlayerHtmlTemplates {
 ''';
   }
 
+  /// Offline player for a downloaded HLS folder: the loopback serves the
+  /// local playlist + segments. Prefers hls.js when its CDN is reachable
+  /// (multi-audio switching), otherwise falls back to the WebView's native
+  /// HLS support — which is what makes it work fully offline.
+  static String buildOfflineHlsPlayerHtml({
+    required String title,
+    required String streamUrl,
+  }) {
+    final safeTitle = _escapeAttr(title);
+    final safeUrl = _escapeAttr(streamUrl);
+    final safeJsUrl = _escapeJs(streamUrl);
+    return '''
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>$safeTitle (Offline)</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.8/dist/hls.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      margin: 0;
+      background-color: #000;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      max-height: 100vh;
+      object-fit: contain;
+      outline: none;
+    }
+  </style>
+</head>
+<body>
+  <video id="vPlayer" controls autoplay playsinline></video>
+  <script>
+    var v = document.getElementById('vPlayer');
+    var m3u8 = '$safeJsUrl';
+    v.addEventListener('playing', function() {
+      if (window.StreamMaxBridge) window.StreamMaxBridge.postMessage('PLAYBACK_STARTED');
+    });
+    v.addEventListener('error', function() {
+      if (window.StreamMaxBridge) window.StreamMaxBridge.postMessage('STREAM_ERROR:Offline HLS decode failed');
+    });
+    function tryStartPlay() {
+      var p = v.play();
+      if (p !== undefined) p.catch(function(){});
+    }
+    if (window.Hls && Hls.isSupported()) {
+      var hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        maxBufferLength: 30,
+      });
+      hls.loadSource(m3u8);
+      hls.attachMedia(v);
+      hls.on(Hls.Events.MANIFEST_PARSED, tryStartPlay);
+      hls.on(Hls.Events.ERROR, function(evt, data) {
+        if (data && data.fatal) {
+          if (window.StreamMaxBridge) window.StreamMaxBridge.postMessage('STREAM_ERROR:Offline HLS playback failure');
+        }
+      });
+    } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = m3u8;
+      v.addEventListener('loadedmetadata', tryStartPlay);
+    } else {
+      if (window.StreamMaxBridge) window.StreamMaxBridge.postMessage('STREAM_ERROR:HLS unsupported in WebView');
+    }
+  </script>
+</body>
+</html>
+''';
+  }
+
   static String buildDirectMp4PlayerHtml({
     required String mp4Url,
     String label = 'Direct HD Stream',

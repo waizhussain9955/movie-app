@@ -78,7 +78,6 @@ class PlayerHtmlTemplates {
     required String streamUrl,
   }) {
     final safeTitle = _escapeAttr(title);
-    final safeUrl = _escapeAttr(streamUrl);
     final safeJsUrl = _escapeJs(streamUrl);
     return '''
 <!DOCTYPE html>

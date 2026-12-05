@@ -1835,7 +1835,7 @@ class DownloadService {
       if (_looksLikeDirectMediaUrl(cleanServerUrl) &&
           !isIframeEmbedUrl(cleanServerUrl)) {
         item.sourceUrl = server.url;
-        return _downloadDirectFile(item, saveDir, cleanServerUrl, refererHeader);
+        return await _downloadDirectFile(item, saveDir, cleanServerUrl, refererHeader);
       }
 
       // 2. The server IS an HLS playlist (e.g. NetMirror / VidLink HLS).
@@ -1894,7 +1894,7 @@ class DownloadService {
         if (_looksLikeDirectMediaUrl(cleanExtracted) ||
             !isIframeEmbedUrl(cleanExtracted)) {
           item.sourceUrl = extracted;
-          return _downloadDirectFile(
+          return await _downloadDirectFile(
               item, saveDir, cleanExtracted, extractedReferer);
         }
       }

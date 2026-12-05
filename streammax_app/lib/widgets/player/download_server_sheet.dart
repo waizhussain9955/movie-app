@@ -11,13 +11,13 @@ import '../../models/movie.dart';
 /// [onSelectServer] receives the picked server and its index, or null / -1
 /// for "Auto" — the old MovieBox / providers fallback. The sheet is already
 /// popped when the callback runs.
-void showDownloadServerSheet({
+Future<void> showDownloadServerSheet({
   required BuildContext context,
   required List<StreamServer> servers,
   int currentServerIndex = -1,
   required void Function(StreamServer? server, int index) onSelectServer,
 }) {
-  showModalBottomSheet(
+  return showModalBottomSheet(
     context: context,
     backgroundColor: const Color(0xFF131720),
     isScrollControlled: true,

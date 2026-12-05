@@ -222,8 +222,8 @@ void showEpisodeSelectionSheet({
                                           final displayServers =
                                               (isCurrentRow &&
                                                       servers != null &&
-                                                      servers!.isNotEmpty)
-                                                  ? servers!
+                                                      servers.isNotEmpty)
+                                                  ? servers
                                                   : ApiService.generateServers(
                                                       movie.id,
                                                       isTv: true,

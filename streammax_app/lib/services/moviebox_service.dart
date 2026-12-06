@@ -60,6 +60,25 @@ class MovieBoxService {
       'subjectId': '5139196938264400928',
       'detailPath': 'the-boys-c8bx84KzD76',
     },
+    // Pirates of the Caribbean: The Curse of the Black Pearl - TMDB 22 (Hindi dub)
+    22: {
+      'subjectId': '88077511741112392',
+      'detailPath': 'pirates-of-the-caribbean-hindi-WBS0aZxov6',
+    },
+  };
+
+  // Known MovieBox mapping for titles whose displayed (TMDB en-US) title
+  // differs from the name MovieBox indexes them under, so a title search
+  // finds nothing even though MovieBox has the title live.
+  static final Map<int, Map<String, String>> _knownTitles = {
+    // Jo Bachay Hain Sang Samait Lo - TMDB 233732. TMDB search (en-US)
+    // returns the US alternative title "All the Love Our Hearts Carry",
+    // which MovieBox has no match for; it is indexed under its original
+    // Urdu name (subjectId/detailPath verified live, S1E1/E2/E7 all MP4).
+    233732: {
+      'subjectId': '8404920515034499792',
+      'detailPath': 'jo-bachay-hain-sang-samait-lo-48BzEZKCS0a',
+    },
   };
 
   static Future<void> warmUp() async {
@@ -367,6 +386,22 @@ class MovieBoxService {
           episode: episode,
           preferredQuality: preferredQuality,
           isHindiDubConfirmed: true,
+        );
+        if (knownMatch != null) return knownMatch;
+      }
+
+      // Fast path for pre-mapped titles indexed under a different name
+      if (tmdbId != null && _knownTitles.containsKey(tmdbId)) {
+        final info = _knownTitles[tmdbId]!;
+        final knownMatch = await _fetchPlayForSubject(
+          subjectId: info['subjectId']!,
+          detailPath: info['detailPath']!,
+          authHeaders: authHeaders,
+          isTv: isTv,
+          season: season,
+          episode: episode,
+          preferredQuality: preferredQuality,
+          isHindiDubConfirmed: false,
         );
         if (knownMatch != null) return knownMatch;
       }

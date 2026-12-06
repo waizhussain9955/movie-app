@@ -76,8 +76,10 @@ class Movie {
       const {'ta', 'te', 'kn', 'ml'}.contains(originalLanguage.toLowerCase());
 
   /// True when Hindi dubbed / Hindi audio should be selected and resolved by default.
+  /// 71446 = Money Heist, 22 = Pirates of the Caribbean: The Curse of the
+  /// Black Pearl (Hindi dub mapped in MovieBoxService._knownHindiDubs).
   bool get prefersHindiDubByDefault =>
-      isHindi || isHindiDubbed || isSouthIndian || id == 71446;
+      isHindi || isHindiDubbed || isSouthIndian || id == 71446 || id == 22;
 
   bool get isUpcoming {
     if (releaseDate != null && releaseDate!.isNotEmpty) {

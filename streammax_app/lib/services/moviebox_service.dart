@@ -65,6 +65,26 @@ class MovieBoxService {
       'subjectId': '88077511741112392',
       'detailPath': 'pirates-of-the-caribbean-hindi-WBS0aZxov6',
     },
+    // Pirates of the Caribbean: Dead Man's Chest - TMDB 58 (Hindi dub, verified live)
+    58: {
+      'subjectId': '397208987072087184',
+      'detailPath': 'pirates-of-the-caribbean-dead-mans-chest-hindi-y7pvPXIdlt',
+    },
+    // Pirates of the Caribbean: At World's End - TMDB 285 (Hindi dub, verified live)
+    285: {
+      'subjectId': '7612860482231631704',
+      'detailPath': 'pirates-of-the-caribbean-at-worlds-end-SDaLwWRYm49',
+    },
+    // Pirates of the Caribbean: On Stranger Tides - TMDB 1865 (Hindi dub, verified live)
+    1865: {
+      'subjectId': '3988161186830450952',
+      'detailPath': 'pirates-of-the-caribbean-on-stranger-tides-UosqkbSOBK4',
+    },
+    // Pirates of the Caribbean: Dead Men Tell No Tales - TMDB 166426 (Hindi dub, verified live)
+    166426: {
+      'subjectId': '6623011621453661232',
+      'detailPath': 'pirates-of-the-caribbean-dead-men-tell-no-tales-hindi-WliHXEJsfT7',
+    },
   };
 
   // Known MovieBox mapping for titles whose displayed (TMDB en-US) title

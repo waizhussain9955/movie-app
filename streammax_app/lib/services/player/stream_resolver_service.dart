@@ -69,6 +69,7 @@ class StreamResolverService {
           isTv: isTv,
           season: season,
           episode: episode,
+          tmdbId: movie.id,
         ).timeout(const Duration(seconds: 4), onTimeout: () => null).catchError((_) => null),
       ]);
       movieBoxUrl = results[0];

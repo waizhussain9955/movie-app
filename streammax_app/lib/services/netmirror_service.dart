@@ -7,6 +7,19 @@ class NetMirrorService {
   static DateTime? _apiResolvedAt;
   static final Map<String, String> _streamCache = {};
 
+  /// Known NetMirror search titles for TMDB ids whose catalogue title
+  /// differs from the TMDB title (same pattern as
+  /// MovieBoxService._knownTitles). The alias makes the lookup direct
+  /// instead of relying on contains-matching and result order.
+  static const Map<int, String> _knownTitles = {
+    // Pirates of the Caribbean: Dead Men Tell No Tales - TMDB 166426.
+    // NetMirror (Hotstar) indexes it under its international title
+    // "Pirates of the Caribbean - Salazar's Revenge" (id 1260018339);
+    // its HLS master lists a full-length Hindi audio rendition
+    // (LANGUAGE="hin", 861 segments, ~129 min).
+    166426: "Salazar's Revenge",
+  };
+
   static const List<String> _discoveryDomains = [
     'https://mobiledetects.com',
     'https://mobiledetect.app',
@@ -142,13 +155,20 @@ class NetMirrorService {
   }
 
   /// Search and resolve direct HLS stream (.m3u8) with Multi-Audio (Hindi, English, etc.)
+  /// [tmdbId] lets known-title aliases override the search title (see [_knownTitles]).
   static Future<String?> resolveStream(
     String title, {
     bool isTv = false,
     int season = 1,
     int episode = 1,
+    int? tmdbId,
   }) async {
-    final cacheKey = '${title.trim().toLowerCase()}_${isTv}_${season}_$episode';
+    // Known-title alias: search NetMirror under the catalogue title.
+    final searchTitle = (tmdbId != null && _knownTitles.containsKey(tmdbId))
+        ? _knownTitles[tmdbId]!
+        : title;
+
+    final cacheKey = '${searchTitle.trim().toLowerCase()}_${isTv}_${season}_$episode';
     if (_streamCache.containsKey(cacheKey)) {
       final cached = _streamCache[cacheKey]!;
       debugPrint('⚡ [NetMirror] Cache hit for $cacheKey: $cached');
@@ -160,7 +180,7 @@ class NetMirrorService {
       if (api == null) return null;
 
       // 1. Clean title for search (e.g. remove year or extra text)
-      final cleanTitle = title.split('(').first.split(':').first.trim();
+      final cleanTitle = searchTitle.split('(').first.split(':').first.trim();
 
       // Search across OTT providers in parallel for fast response (nf=Netflix, hs=Hotstar, pv=Prime Video)
       final ottList = ['nf', 'hs', 'pv'];
@@ -198,7 +218,7 @@ class NetMirrorService {
 
       // Find best title match (exact -> clean -> contains -> first)
       Map<String, dynamic>? match;
-      final fullLower = title.toLowerCase().trim();
+      final fullLower = searchTitle.toLowerCase().trim();
       final cleanLower = cleanTitle.toLowerCase().trim();
 
       for (final r in results) {

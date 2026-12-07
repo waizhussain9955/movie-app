@@ -36,14 +36,16 @@ class MovieBoxService {
       'subjectId': '7147213651240699592',
       'detailPath': 'money-heist-hindi-0A6xcmujYv8',
     },
-    // Avengers - TMDB 299534 & TMDB 24428
+    // Avengers: Endgame - TMDB 299534 (Hindi dub, verified live: play MP4 480/1080)
+    // MovieBox lists it as "Avengers Endgame: Encore" (2026 re-release of the
+    // 2019 film); the original 2019 entry is not in MovieBox's search index.
+    // NOTE: TMDB 24428 (The Avengers, 2012) was REMOVED from this map on
+    // 2026-12-08: both ids previously pointed at subjectId 5608459269503862552
+    // ("AVENGERS", a Nigerian Yoruba film with no dubs at all) and no Hindi
+    // subject for the 2012 film exists on MovieBox — see README.
     299534: {
-      'subjectId': '5608459269503862552',
-      'detailPath': 'avengers-QExqQyMNiG6',
-    },
-    24428: {
-      'subjectId': '5608459269503862552',
-      'detailPath': 'avengers-QExqQyMNiG6',
+      'subjectId': '2001358232157047888',
+      'detailPath': 'avengers-endgame-encore-hindi-cSWV900fQn2',
     },
     // Breaking Bad - TMDB 1396 (All 5 Seasons)
     1396: {

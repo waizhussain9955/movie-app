@@ -18,6 +18,23 @@ class NetMirrorService {
     // its HLS master lists a full-length Hindi audio rendition
     // (LANGUAGE="hin", 861 segments, ~129 min).
     166426: "Salazar's Revenge",
+    // The Avengers (2012) - TMDB 24428. NetMirror (Hotstar) indexes it as
+    // "Marvel's The Avengers" (id 1660000015); its HLS master lists a
+    // full-length Hindi audio rendition (LANGUAGE="hin", 953 segments,
+    // ~143 min). Without the alias the app's contains-match resolves the
+    // plain title to "The Avengers: Earth's Mightiest Heroes" (animated
+    // series), which is the first result of the plain-title search.
+    24428: "Marvel's The Avengers",
+    // Avengers: Age of Ultron - TMDB 99861. NetMirror (Hotstar) indexes it
+    // as "Marvel's Avengers: Age Of Ultron" (id 1260018315); Hindi audio
+    // rendition full-length (942 segments, ~141 min). Without the alias
+    // the colon-split clean title is just "Avengers", and the app's
+    // contains-match resolves it to "Avengers Endgame: Encore" (first
+    // result containing "Avengers").
+    99861: "Marvel's Avengers: Age Of Ultron",
+    // Avengers: Infinity War - TMDB 299536 needs NO alias: the app's exact
+    // match finds "Avengers: Infinity War" (Hotstar id 1660010677) by its
+    // own title; Hindi audio rendition full-length (996 segments, ~149 min).
   };
 
   static const List<String> _discoveryDomains = [

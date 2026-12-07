@@ -91,6 +91,10 @@ class Movie {
       id == 285 ||
       id == 1865 ||
       id == 166426 ||
+      id == 299534 || // Avengers: Endgame (Encore Hindi, verified live)
+      id == 24428 || // The Avengers (2012) — NetMirror Hindi, verified live
+      id == 99861 || // Avengers: Age of Ultron — NetMirror Hindi, verified live
+      id == 299536 || // Avengers: Infinity War — NetMirror Hindi, verified live
       id == 218539 ||
       id == 215720 ||
       id == 94796 ||

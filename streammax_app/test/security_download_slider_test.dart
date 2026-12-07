@@ -316,29 +316,29 @@ void main() {
     });
   });
 
-  group('OTA UpdateService v1.0.6 Versioning', () {
-    test('targets v1.0.6 (code 7) and only prompts when remote versionCode is strictly newer', () {
-      expect(UpdateService.currentVersion, '1.0.6');
-      expect(UpdateService.currentVersionCode, 7);
+  group('OTA UpdateService v1.0.5 Versioning', () {
+    test('targets v1.0.5 (code 6) and only prompts when remote versionCode is strictly newer', () {
+      expect(UpdateService.currentVersion, '1.0.5');
+      expect(UpdateService.currentVersionCode, 6);
 
+      final v105 = AppUpdateInfo.fromJson({
+        'version_code': 6,
+        'version_name': '1.0.5',
+        'apk_url': 'https://github.com/waizhussain9955/movie-app/releases/latest/download/StreamMax.apk',
+      });
       final v106 = AppUpdateInfo.fromJson({
         'version_code': 7,
         'version_name': '1.0.6',
         'apk_url': 'https://github.com/waizhussain9955/movie-app/releases/latest/download/StreamMax.apk',
       });
-      final v107 = AppUpdateInfo.fromJson({
-        'version_code': 8,
-        'version_name': '1.0.7',
-        'apk_url': 'https://github.com/waizhussain9955/movie-app/releases/latest/download/StreamMax.apk',
-      });
 
-      // Earlier versions (v1.0.0..v1.0.5 have versionCode <= 6) see 7 > code => prompt shown
-      for (final oldCode in [1, 2, 3, 4, 5, 6]) {
-        expect(v106.versionCode > oldCode, isTrue);
+      // Earlier versions (v1.0.0..v1.0.4 have versionCode <= 5) see 6 > code => prompt shown
+      for (final oldCode in [1, 2, 3, 4, 5]) {
+        expect(v105.versionCode > oldCode, isTrue);
       }
-      // v1.0.6 (code 7) does NOT prompt on 7 > 7, only when v1.0.7 (code 8) releases
-      expect(v106.versionCode > UpdateService.currentVersionCode, isFalse);
-      expect(v107.versionCode > UpdateService.currentVersionCode, isTrue);
+      // v1.0.5 (code 6) does NOT prompt on 6 > 6, only when v1.0.6 (code 7) releases
+      expect(v105.versionCode > UpdateService.currentVersionCode, isFalse);
+      expect(v106.versionCode > UpdateService.currentVersionCode, isTrue);
     });
   });
 }

@@ -77,7 +77,10 @@ class Movie {
 
   /// True when Hindi dubbed / Hindi audio should be selected and resolved by default.
   /// 71446 = Money Heist, 22/58/285/1865/166426 = Pirates of the Caribbean
-  /// parts 1-5 (Hindi dubs mapped in MovieBoxService._knownHindiDubs).
+  /// parts 1-5, 218539 = My Demon, 215720 = Queen of Tears,
+  /// 94796 = Crash Landing on You, 135157 = Alchemy of Souls,
+  /// 67915 = Guardian: The Lonely and Great God (Goblin), 117376 = Vincenzo
+  /// (Hindi dubs mapped in MovieBoxService._knownHindiDubs).
   bool get prefersHindiDubByDefault =>
       isHindi ||
       isHindiDubbed ||
@@ -87,7 +90,13 @@ class Movie {
       id == 58 ||
       id == 285 ||
       id == 1865 ||
-      id == 166426;
+      id == 166426 ||
+      id == 218539 ||
+      id == 215720 ||
+      id == 94796 ||
+      id == 135157 ||
+      id == 67915 ||
+      id == 117376;
 
   bool get isUpcoming {
     if (releaseDate != null && releaseDate!.isNotEmpty) {

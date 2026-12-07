@@ -85,6 +85,36 @@ class MovieBoxService {
       'subjectId': '6623011621453661232',
       'detailPath': 'pirates-of-the-caribbean-dead-men-tell-no-tales-hindi-WliHXEJsfT7',
     },
+    // My Demon - TMDB 218539 (Hindi dub, verified live: S1E1/E2/E8 MP4 360/720/1080)
+    218539: {
+      'subjectId': '8598850449111924848',
+      'detailPath': 'my-demon-hindi-SfaaEeePcfa',
+    },
+    // Queen of Tears - TMDB 215720 (Hindi dub, verified live: S1E1/E2/E8 MP4 360/720/1080)
+    215720: {
+      'subjectId': '448518584629952800',
+      'detailPath': 'queen-of-tears-hindi-o4wiCcDd8x',
+    },
+    // Crash Landing on You - TMDB 94796 (Hindi dub, verified live: S1E1/E2/E8 MP4 360/480/1080)
+    94796: {
+      'subjectId': '13309505576601376',
+      'detailPath': 'crash-landing-on-you-hindi-ad4mbjnXY',
+    },
+    // Alchemy of Souls - TMDB 135157 (Hindi dub S1, verified live: S1E1/E2/E8 MP4 480 only)
+    135157: {
+      'subjectId': '706553840136512104',
+      'detailPath': 'alchemy-of-souls-hindi-YmaCQzu1cQ',
+    },
+    // Guardian: The Lonely and Great God (Goblin) - TMDB 67915 (Hindi dub, verified live: S1E1/E2/E8 MP4 720 only)
+    67915: {
+      'subjectId': '8546195331179054264',
+      'detailPath': 'guardian-the-lonely-and-great-god-hindi-QAtl8mfFjba',
+    },
+    // Vincenzo - TMDB 117376 (Hindi dub, verified live: S1E1/E2/E8 MP4 360/480/1080)
+    117376: {
+      'subjectId': '1152403551952454480',
+      'detailPath': 'vincenzo-ORQ7jMg18n1',
+    },
   };
 
   // Known MovieBox mapping for titles whose displayed (TMDB en-US) title

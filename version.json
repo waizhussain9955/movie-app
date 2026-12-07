@@ -1,14 +1,14 @@
 {
-  "version_code": 6,
-  "version_name": "1.0.5",
+  "version_code": 7,
+  "version_name": "1.0.6",
   "apk_url": "https://github.com/waizhussain9955/movie-app/releases/latest/download/StreamMax.apk",
-  "title": "StreamMax Update v1.0.5 🚀",
+  "title": "StreamMax Update v1.0.6 🚀",
   "changelog": [
-    "New Dynamic Top 5 Latest Movies Home Slider with verified release dates & offline cache fallback",
-    "Direct 1-second HD MP4 Downloads & fast streaming across Tum Bin, Ghost Soldier, Fight Club & more",
-    "Hindi Dubbed auto-routing & audio track selector for South Indian movies (Jailer, Leo, Salaar, Pushpa 2, KGF)",
-    "Fixed player false timeout warnings, blocked untrusted ad redirects, and prevented unwanted auto-switching",
-    "WebView security hardening, functional Profile settings with salted PIN lock, and Firebase v1.0.5 analytics sync"
+    "Episode & season downloads for series, with per-episode download buttons",
+    "Download from any server — server picker, player Download button & HLS support",
+    "Jo Bachay Hain Sang Samait Lo plays via MovieBox, and all 5 Pirates of the Caribbean movies now in Hindi dubbed",
+    "6 Korean series in Hindi dubbed — My Demon, Queen of Tears, Crash Landing on You, Alchemy of Souls, Goblin, Vincenzo",
+    "NetMirror alias for Pirates Part 5 (Salazar's Revenge) with Hindi audio auto-select"
   ],
   "force_update": false,
   "file_size_mb": 53.0

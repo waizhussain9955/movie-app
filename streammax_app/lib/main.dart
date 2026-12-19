@@ -10,10 +10,22 @@ import 'services/download_service.dart';
 import 'services/update_service.dart';
 import 'services/firebase_service.dart';
 import 'services/settings_service.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
+import 'services/ads_service.dart';
+import 'services/crash_log_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  CrashLogService.install();
   await SettingsService().init();
+  // AdMob (native + banner on home). Never blocks launch.
+  MobileAds.instance.initialize().then((_) async {
+    await AdsService.instance.loadCapState();
+    AdsService.instance.preloadAll();
+  });
+  // App-open ad shortly after launch (capped inside AdsService).
+  Future.delayed(const Duration(seconds: 4),
+      () => AdsService.instance.maybeShowAppOpen());
   await DownloadService().init();
   
   // Await Firebase init with a safe 3-second timeout so it never blocks offline launch
@@ -61,6 +73,28 @@ class StreamMaxApp extends StatelessWidget {
           elevation: 0,
           scrolledUnderElevation: 0,
         ),
+        cardTheme: CardThemeData(
+          color: const Color(0xFF131720),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: Color(0xFF202634)),
+          ),
+        ),
+        elevatedButtonTheme: ElevatedButtonThemeData(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFFE50914),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+        ),
+        progressIndicatorTheme: const ProgressIndicatorThemeData(
+          color: Color(0xFFE50914),
+          linearTrackColor: Color(0xFF202634),
+        ),
+        dividerTheme: const DividerThemeData(color: Color(0xFF202634)),
         useMaterial3: true,
       ),
       home: const MainNavigationShell(),

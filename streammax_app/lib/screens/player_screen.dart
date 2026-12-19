@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +8,7 @@ import '../models/movie.dart';
 import '../services/api_service.dart';
 import '../services/download_service.dart';
 import '../services/firebase_service.dart';
+import '../services/watch_history_service.dart';
 import '../services/player/ad_blocker_service.dart';
 import '../services/player/stream_resolver_service.dart';
 import '../services/player/webview_player_service.dart';
@@ -32,6 +34,10 @@ class PlayerScreen extends StatefulWidget {
   final bool initialHindiAudio;
   final List<Episode>? allEpisodes;
 
+  /// Start downloading the playing stream as soon as playback begins
+  /// (detail-screen Hindi download button: one tap, direct download).
+  final bool autoDownloadOnPlay;
+
   const PlayerScreen({
     super.key,
     required this.movie,
@@ -42,17 +48,24 @@ class PlayerScreen extends StatefulWidget {
     this.episodeNumber,
     this.initialHindiAudio = false,
     this.allEpisodes,
+    this.autoDownloadOnPlay = false,
   });
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
 }
 
-class _PlayerScreenState extends State<PlayerScreen> {
+class _PlayerScreenState extends State<PlayerScreen>
+    with WidgetsBindingObserver {
   static const MethodChannel _audioChannel =
       MethodChannel('com.waiz.streammax/audio');
 
   late int _selectedServerIndex;
+  bool _autoDownloadDone = false;
+
+  /// Hindi Watch server tapped in the download sheet while another
+  /// server was playing: switch to it, then auto-download on playback.
+  bool _pendingAutoDownload = false;
   late List<StreamServer> _currentServers;
   late final WebViewController _webController;
   final WebViewPlayerService _webPlayerService = WebViewPlayerService();
@@ -89,18 +102,45 @@ class _PlayerScreenState extends State<PlayerScreen> {
   String? _lastErrorReason;
   Timer? _loadWatchdogTimer;
 
+  // ── Resume / watch history (local only, no server changes) ──────────
+  Timer? _progressTimer;
+  double _resumePositionSeconds = 0;
+  bool _resumeSeekApplied = false;
+  bool _resumeSeekInFlight = false;
+  bool _resumeSeekFailed = false;
+  double _lastKnownPositionSeconds = 0;
+  double _lastKnownDurationSeconds = 0;
+  double _lastSavedPositionSeconds = -1;
+  int? _progressSeason;
+  int? _progressEpisode;
+  String? _progressEpisodeTitle;
+
   @override
   void initState() {
     super.initState();
+    // Keep the screen on while watching (friend's phone kept going
+    // dark mid-movie: nothing held the screen awake).
+    _audioChannel
+        .invokeMethod('keepScreenOn', {'enabled': true}).catchError((_) {});
     _initSystemVolume();
     _selectedServerIndex = 0;
     _currentServers = List.from(widget.servers);
+    _ensureGotHindiServer(widget.seasonNumber ?? 1);
 
     _isHindiAudio =
         widget.initialHindiAudio || widget.movie.prefersHindiDubByDefault;
 
     _currentEpisodeNumber = widget.episodeNumber;
     _currentEpisodeTitle = widget.episodeTitle;
+    _progressSeason =
+        widget.movie.mediaType == 'tv' ? (widget.seasonNumber ?? 1) : null;
+    _progressEpisode = widget.movie.mediaType == 'tv'
+        ? (widget.episodeNumber ?? 1)
+        : null;
+    _progressEpisodeTitle = widget.episodeTitle;
+    WidgetsBinding.instance.addObserver(this);
+    _loadResumePosition();
+    _startProgressPolling();
     _episodes =
         widget.allEpisodes != null ? List.from(widget.allEpisodes!) : null;
 
@@ -148,6 +188,188 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _initPlayer();
   }
 
+
+  // ── Resume / watch-history helpers ──────────────────────────────────
+  // Position is read from the WebView <video> element and stored locally
+  // via WatchHistoryService. Server/stream resolution is untouched.
+
+  Future<void> _loadResumePosition() async {
+    try {
+      final entry = await WatchHistoryService().getEntry(
+        widget.movie.id,
+        season: _progressSeason,
+        episode: _progressEpisode,
+      );
+      if (entry != null && !entry.isFinished) {
+        _resumePositionSeconds = entry.positionSeconds;
+        _lastKnownDurationSeconds = entry.durationSeconds;
+      } else {
+        _resumePositionSeconds = 0;
+      }
+    } catch (_) {
+      _resumePositionSeconds = 0;
+    }
+  }
+
+  void _startProgressPolling() {
+    _progressTimer?.cancel();
+    _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      _pollAndSaveProgress();
+    });
+  }
+
+  Future<({double position, double duration})?> _readVideoPosition() async {
+    try {
+      final raw = await _webController.runJavaScriptReturningResult(r'''
+(function(){
+  try {
+    var v = document.querySelector('video');
+    if (!v) return '';
+    var d = isFinite(v.duration) ? v.duration : 0;
+    return v.currentTime + ',' + d;
+  } catch(e) { return ''; }
+})()
+''');
+      final text = raw?.toString().replaceAll('"', '').trim() ?? '';
+      final parts = text.split(',');
+      if (parts.length != 2) return null;
+      final position = double.tryParse(parts[0]);
+      final duration = double.tryParse(parts[1]);
+      if (position == null || duration == null) return null;
+      return (position: position, duration: duration);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _pollAndSaveProgress() async {
+    if (!mounted || !_playbackStarted) return;
+    final pos = await _readVideoPosition();
+    if (pos == null) return;
+    // Don't overwrite a saved resume point with a fresh stream that is
+    // still near the start (initial load, server switch, retry) before
+    // the resume seek has applied — or after it failed, until playback
+    // catches back up to near the saved point.
+    if ((!_resumeSeekApplied || _resumeSeekFailed) &&
+        _resumePositionSeconds > 10 &&
+        pos.position < _resumePositionSeconds - 15) {
+      return;
+    }
+    _lastKnownPositionSeconds = pos.position;
+    if (pos.duration > 0) _lastKnownDurationSeconds = pos.duration;
+    _saveProgressNow();
+  }
+
+  /// Persists progress. During playback this only writes when the
+  /// position moved at least 4 seconds since the last save, so the
+  /// history revision (and Home/Profile rebuilds) don't churn every
+  /// poll. [force] is used on dispose / lifecycle pause / server switch.
+  void _saveProgressNow({bool force = false}) {
+    if (_lastKnownPositionSeconds < 5) return;
+    if (!force &&
+        (_lastKnownPositionSeconds - _lastSavedPositionSeconds).abs() < 4) {
+      return;
+    }
+    _lastSavedPositionSeconds = _lastKnownPositionSeconds;
+    final movie = widget.movie;
+    WatchHistoryService().saveProgress(
+      WatchEntry(
+        movieId: movie.id,
+        title: movie.title,
+        posterUrl: movie.posterUrl,
+        backdropUrl: movie.backdropUrl,
+        mediaType: movie.mediaType,
+        year: movie.year,
+        rating: movie.rating,
+        season: _progressSeason,
+        episode: _progressEpisode,
+        episodeTitle: _progressEpisodeTitle,
+        positionSeconds: _lastKnownPositionSeconds,
+        durationSeconds: _lastKnownDurationSeconds,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        isHindiDubbed: movie.isHindiDubbed,
+        originalLanguage: movie.originalLanguage,
+      ),
+    );
+  }
+
+  /// Called before a server switch / retry / audio-language reload so
+  /// the new stream seeks back to where playback was instead of
+  /// restarting from 0 and overwriting the saved history.
+  void _prepareResumeForReload() {
+    _saveProgressNow(force: true);
+    if (_lastKnownPositionSeconds > 10) {
+      _resumePositionSeconds = _lastKnownPositionSeconds;
+    }
+    _resumeSeekApplied = false;
+    _resumeSeekFailed = false;
+    _resumeSeekInFlight = false;
+  }
+
+  /// One-time seek to the saved position after playback first starts
+  /// (and again after every server switch / retry). Retries briefly
+  /// while metadata loads; gives up silently if the element never
+  /// becomes seekable (e.g. cross-origin embed without a reachable
+  /// <video>), leaving normal playback untouched.
+  Future<void> _maybeApplyResumeSeek() async {
+    if (_resumeSeekApplied || _resumeSeekInFlight) return;
+    // initState load may still be in flight on fast starts; re-read once.
+    if (_resumePositionSeconds <= 10) await _loadResumePosition();
+    if (_resumePositionSeconds <= 10) {
+      _resumeSeekApplied = true;
+      return;
+    }
+    _resumeSeekInFlight = true;
+    try {
+      for (var attempt = 0; attempt < 8; attempt++) {
+        if (!mounted || _resumeSeekApplied) return;
+        final pos = await _readVideoPosition();
+        if (pos != null) {
+          // Already past the resume point (user seeked / stream resumed
+          // on its own): never fight the user.
+          if (pos.position > _resumePositionSeconds - 5 &&
+              pos.position > 10) {
+            _resumeSeekApplied = true;
+            _resumeSeekFailed = false;
+            return;
+          }
+          if (pos.duration > 0 &&
+              _resumePositionSeconds < pos.duration - 5) {
+            final target = _resumePositionSeconds.toStringAsFixed(1);
+            await _webController.runJavaScript(
+              "try { var v = document.querySelector('video'); "
+              "if (v) { v.currentTime = $target; } } catch(e) {}",
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 700));
+            final after = await _readVideoPosition();
+            if (after != null &&
+                (after.position - _resumePositionSeconds).abs() < 15) {
+              _resumeSeekApplied = true;
+              _resumeSeekFailed = false;
+              _lastKnownPositionSeconds = after.position;
+              if (after.duration > 0) {
+                _lastKnownDurationSeconds = after.duration;
+              }
+              return;
+            }
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+      }
+      // Could not seek on this server. Mark applied so we don't retry
+      // mid-playback, but flag failed so polling keeps protecting the
+      // saved resume point until playback catches up to it. A server
+      // switch resets both flags and tries again.
+      _resumeSeekApplied = true;
+      _resumeSeekFailed = true;
+    } catch (_) {
+      _resumeSeekApplied = true;
+      _resumeSeekFailed = true;
+    } finally {
+      _resumeSeekInFlight = false;
+    }
+  }
+
   Future<void> _initSystemVolume() async {
     _audioChannel.setMethodCallHandler((call) async {
       if (call.method == 'onVolumeChanged') {
@@ -180,9 +402,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _saveProgressNow(force: true);
+    }
+  }
+
+  @override
   void dispose() {
+    _progressTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _saveProgressNow(force: true);
     try {
       _audioChannel.invokeMethod('setInterceptVolumeKeys', {'enabled': false});
+      _audioChannel.invokeMethod('keepScreenOn', {'enabled': false});
       _audioChannel.setMethodCallHandler(null);
     } catch (_) {}
     _hideControlsTimer?.cancel();
@@ -248,6 +483,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
         if (!mounted) return;
         if (msg == 'PLAYBACK_STARTED') {
           _loadWatchdogTimer?.cancel();
+          if ((widget.autoDownloadOnPlay && !_autoDownloadDone) ||
+              _pendingAutoDownload) {
+            _autoDownloadDone = true;
+            _pendingAutoDownload = false;
+            Future.delayed(const Duration(seconds: 2), () {
+              if (mounted) _downloadPlayingStream();
+            });
+          }
+          _maybeApplyResumeSeek();
           setState(() {
             _playbackStarted = true;
             _hasLoadedSuccessfully = true;
@@ -356,7 +600,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
             setState(() {
               _isLoading = false;
               _hasLoadedSuccessfully = true;
+              _playbackStarted = true;
             });
+            _maybeApplyResumeSeek();
           }
         },
         onWebResourceError: (err) {
@@ -387,37 +633,281 @@ class _PlayerScreenState extends State<PlayerScreen> {
       final raw = await _webController.runJavaScriptReturningResult(r'''
 (function(){
   var found = [];
-  function add(u){ if(u && typeof u === 'string' && found.indexOf(u) === -1) found.push(u); }
+  var playerState = [];
+  function abs(u){
+    // Player state may hold a relative stream path (e.g. /range/.../
+    // master.m3u8); Dart-side validation needs an absolute http URL.
+    try { return new URL(u, location.href).href; } catch(e) { return u; }
+  }
+  function add(u){
+    if(u && typeof u === 'string' && u.indexOf('blob:') !== 0) {
+      u = abs(u);
+      if(found.indexOf(u) === -1) found.push(u);
+    }
+  }
+  function addPlayerState(u){
+    if(u && typeof u === 'string' && u.indexOf('blob:') !== 0) {
+      u = abs(u);
+      if(playerState.indexOf(u) === -1) playerState.push(u);
+    }
+    add(u);
+  }
   try {
     var vids = document.querySelectorAll('video');
     for (var j = 0; j < vids.length; j++) { add(vids[j].currentSrc); add(vids[j].src); }
+  } catch(e) {}
+  // HDPlay4u player state: after unsealing, the live stream URL sits in
+  // __PA_PLAY__.streams[0].m3u8_url / item.video_url (verified shape
+  // 2026-12-18). This is the exact Hindi stream being watched.
+  try {
+    var pa = window.__PA_PLAY__;
+    if (pa && pa.streams && pa.streams[0]) addPlayerState(pa.streams[0].m3u8_url);
+    if (pa && pa.item) addPlayerState(pa.item.video_url);
+    var ps = window.__PA_SERIES__;
+    if (ps) addPlayerState(ps.hls);
   } catch(e) {}
   try {
     var entries = performance.getEntriesByType('resource') || [];
     for (var i = 0; i < entries.length; i++) {
       var n = entries[i].name || '';
-      if (n.indexOf('.m3u8') !== -1 || n.indexOf('.mp4') !== -1) add(n);
+      var ln = n.toLowerCase();
+      if (ln.indexOf('.m3u8') !== -1 || ln.indexOf('.mp4') !== -1 ||
+          ln.indexOf('playlist') !== -1 || ln.indexOf('/hls/') !== -1 ||
+          ln.indexOf('manifest') !== -1) add(n);
     }
   } catch(e) {}
-  // The playing <video> element's own source is the strongest signal;
-  // otherwise take the most recently fetched HLS playlist, then an MP4.
+  // Priority: the player-state stream (the master playlist the player
+  // itself loaded, carrying the Hindi audio rendition), then any
+  // master-named playlist, then the first non-audio playlist. Never
+  // simply take the last fetched playlist: hls.js also fetches the
+  // video variant and the separate Hindi audio playlist, and either
+  // one alone downloads video-only or audio-only.
   // Bare .ts segments are useless alone: they cannot rebuild the playlist.
-  var hls = null, mp4 = null;
+  function isHls(u){
+    return (u.indexOf('.m3u8') !== -1 || u.indexOf('playlist') !== -1 ||
+        u.indexOf('/hls/') !== -1 || u.indexOf('manifest') !== -1 ||
+        u.indexOf('/range/') !== -1) &&
+        u.indexOf('.ts') === -1 && u.indexOf('.vtt') === -1;
+  }
+  function pathOf(url){ return url.split('#')[0].split('?')[0].toLowerCase(); }
+  for (var p = 0; p < playerState.length; p++) {
+    if (isHls(pathOf(playerState[p]))) return playerState[p];
+  }
+  var hls = null, master = null, mp4 = null;
   for (var k = 0; k < found.length; k++) {
-    var u = found[k].split('#')[0].split('?')[0].toLowerCase();
-    if (u.indexOf('.m3u8') !== -1) { hls = found[k]; }
+    var u = pathOf(found[k]);
+    if (isHls(u)) {
+      var audioOnly = u.indexOf('audio') !== -1 || u.indexOf('/hin/') !== -1 ||
+          u.indexOf('hindi') !== -1 || u.indexOf('.aac') !== -1;
+      if (!hls && !audioOnly) hls = found[k];
+      if (u.indexOf('master') !== -1) master = found[k];
+    }
     else if (u.indexOf('.mp4') !== -1) { if (!mp4) mp4 = found[k]; }
   }
-  return hls || mp4 || '';
+  return master || hls || mp4 || '';
 })()
 ''');
-      final url = (raw as String?)?.trim() ?? '';
+      // Android WebView returns JS string results JSON-encoded, i.e.
+      // wrapped in quotes: "\"https://...\"". Strip them (same as
+      // _readVideoPosition) or every captured URL looks invalid.
+      var url = raw?.toString().trim() ?? '';
+      if (url.length >= 2 && url.startsWith('"') && url.endsWith('"')) {
+        try {
+          url = jsonDecode(url) as String;
+        } catch (_) {
+          url = url.substring(1, url.length - 1);
+        }
+      }
+      url = url.trim();
       if (url.isEmpty) return null;
       return DownloadService.isValidHttpUrl(url) ? url : null;
     } catch (e) {
       debugPrint('[PlayerScreen] Stream capture failed: $e');
       return null;
     }
+  }
+
+  /// The HDPlay4u Hindi stream lives on a /range/<token>.css playlist
+  /// URL on a separate host; that host expects the player page as
+  /// Referer/Origin, like the browser XHR that plays it. Carry it in
+  /// the download URL's #referer= suffix, which DownloadService splits
+  /// back out into headers.
+  bool _isHindiWatchServer(String url) {
+    final u = url.toLowerCase();
+    return u.contains('hdplay4u.tv') || u.contains('play4u.org');
+  }
+
+  bool get _currentIsHindiWatchServer =>
+      _selectedServerIndex >= 0 &&
+      _selectedServerIndex < _currentServers.length &&
+      _isHindiWatchServer(_currentServers[_selectedServerIndex].url);
+
+  String _withStreamReferer(String url) {
+    if (url.contains('/range/') && !url.contains('#referer=')) {
+      final host = _currentIsHindiWatchServer &&
+              _currentServers[_selectedServerIndex]
+                  .url
+                  .toLowerCase()
+                  .contains('play4u.org')
+          ? 'https://play4u.org/'
+          : 'https://hdplay4u.tv/';
+      return '$url#referer=$host';
+    }
+    return url;
+  }
+
+  /// Downloads the stream that is playing right now (captured live
+  /// HLS), with Hindi audio preference for GOT. Used by the detail
+  /// screen's one-tap Hindi download.
+  Future<void> _downloadPlayingStream() async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('Hindi episode download shuru ho raha hai...'),
+        backgroundColor: Color(0xFF131720),
+        duration: Duration(seconds: 3),
+      ),
+    );
+    String? captured;
+    for (var attempt = 0; attempt < 4 && captured == null; attempt++) {
+      captured = await _capturePlayingStreamUrl();
+      if (captured == null) {
+        await Future.delayed(const Duration(seconds: 2));
+      }
+    }
+    if (!mounted) return;
+    if (captured == null) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Stream pakad me nahi aayi — episode thoda chalne do, phir download dabao.'),
+          backgroundColor: Color(0xFFE50914),
+          duration: Duration(seconds: 4),
+        ),
+      );
+      return;
+    }
+    final isTv = widget.movie.mediaType == 'tv';
+    final result = await DownloadService().startDownload(
+      widget.movie,
+      downloadUrl: _withStreamReferer(captured),
+      season: isTv ? (widget.seasonNumber ?? 1) : null,
+      episode: isTv
+          ? (_currentEpisodeNumber ?? widget.episodeNumber ?? 1)
+          : null,
+      episodeTitle: _currentEpisodeTitle ?? widget.episodeTitle,
+      isHindiAudio: _isHindiAudio ||
+          widget.movie.id == 1399 ||
+          _currentIsHindiWatchServer,
+    );
+    if (!mounted) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(result.isOk
+            ? 'Download shuru ho gaya — My Downloads me dekho.'
+            : result.message),
+        backgroundColor:
+            result.isOk ? const Color(0xFF131720) : const Color(0xFFE50914),
+        duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
+  /// Casts the currently playing stream to a Chromecast / Android TV.
+  /// Only direct .m3u8/.mp4 streams can be cast; embed/iframe servers
+  /// whose video cannot be reached show a clear "nahi play hogi"
+  /// message instead of failing silently.
+  Future<void> _castToTv() async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('TV ke liye stream check ho raha hai...'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+    final url = await _capturePlayingStreamUrl();
+    if (!mounted) return;
+    final lower = (url ?? '').split('?').first.toLowerCase();
+    final isDirect = lower.endsWith('.m3u8') || lower.endsWith('.mp4');
+    if (url == null || !isDirect) {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF131720),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          icon: const Icon(Icons.cast_rounded,
+              color: Color(0xFFE50914), size: 36),
+          title: const Text(
+            'Ye TV par play nahi hogi',
+            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+          ),
+          content: const Text(
+            'Is server ki video seedhi cast nahi ho sakti. '
+            'Koi doosra server select karke phir cast karo, '
+            'ya Profile se screen mirror kar lo.',
+            style: TextStyle(color: Color(0xFF9EA3AE), height: 1.4),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Theek hai',
+                  style: TextStyle(color: Color(0xFFE50914))),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    try {
+      const channel = MethodChannel('com.waiz.streammax/cast');
+      final result = await channel.invokeMethod<String>('cast', {
+        'url': url,
+        'title': widget.movie.title,
+        'poster': widget.movie.posterUrl ?? '',
+        'contentType':
+            lower.endsWith('.m3u8') ? 'application/x-mpegURL' : 'video/mp4',
+        'positionMs': (_lastKnownPositionSeconds * 1000).round(),
+      });
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(result == 'playing'
+              ? 'TV par play ho raha hai'
+              : 'TV select karo, video wahan chalegi'),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Cast nahi ho saka. TV aur phone ek hi Wi-Fi par hon.'),
+          duration: Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  /// Game of Thrones (1399): the HDHub4u Hindi Watch page for this
+  /// season sits in the Change Server list alongside the English
+  /// embeds, so Hindi full episodes are one switch away. Appended,
+  /// never the default; skipped when already present (provider entry).
+  void _ensureGotHindiServer(int season) {
+    if (widget.movie.id != 1399) return;
+    if (_currentServers.any((s) => _isHindiWatchServer(s.url))) return;
+    final s = season.clamp(1, 8).toString().padLeft(2, '0');
+    _currentServers = [
+      ..._currentServers,
+      StreamServer(
+        id: 9002,
+        name: '🇮🇳 Hindi — HDHub4u Watch (Season $season Full)',
+        quality: 'Hindi',
+        url: 'https://hdplay4u.tv/series/tt0944947/s-$s',
+      ),
+    ];
   }
 
   /// Downloads the episode currently playing, from the server it is playing
@@ -433,8 +923,44 @@ class _PlayerScreenState extends State<PlayerScreen> {
       context: context,
       servers: _currentServers,
       currentServerIndex: currentIndex,
+      extraRowTitle: widget.movie.id == 1399
+          ? '🇮🇳 Hindi — All Seasons Full Episodes'
+          : null,
+      extraRowSubtitle:
+          'HDHub4u se Season 1-8 Hindi download / watch, ek hi jagah',
+      watchOnlyDownloadsDirectly: true,
+      onExtraRowTap: widget.movie.id == 1399
+          ? () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => ProviderSearchScreen(
+                    initialQuery: widget.movie.title,
+                    movie: widget.movie,
+                    initialProvider: 'hdhub4u',
+                  ),
+                ),
+              )
+          : null,
       onSelectServer: (server, index) async {
         if (!mounted) return;
+        // Hindi Watch server tapped while another server is playing:
+        // there is no live Hindi stream to capture yet. Switch to the
+        // Hindi server and auto-download once playback starts.
+        if (server != null &&
+            index != currentIndex &&
+            _isHindiWatchServer(server.url)) {
+          _pendingAutoDownload = true;
+          _switchServer(index);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                  'Hindi server chal raha hai — download khud shuru ho jayega.'),
+              backgroundColor: Color(0xFF131720),
+              duration: Duration(seconds: 4),
+            ),
+          );
+          return;
+        }
         final messenger = ScaffoldMessenger.of(context);
         final isTv = widget.movie.mediaType == 'tv';
         final season = isTv ? (widget.seasonNumber ?? 1) : null;
@@ -478,14 +1004,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
             episodeTitle: epTitle,
           );
         } else if (index == currentIndex) {
-          final captured = await _capturePlayingStreamUrl();
+          String? captured;
+          for (var attempt = 0; attempt < 4 && captured == null; attempt++) {
+            captured = await _capturePlayingStreamUrl();
+            if (captured == null) {
+              await Future.delayed(const Duration(seconds: 2));
+            }
+          }
           if (captured != null) {
             result = await DownloadService().startDownload(
               widget.movie,
-              downloadUrl: captured,
+              downloadUrl: _withStreamReferer(captured),
               season: season,
               episode: episode,
               episodeTitle: epTitle,
+              // The HDHub4u Watch stream carries Hindi audio; make the
+              // HLS downloader pick the Hindi rendition for GOT.
+              isHindiAudio: _isHindiAudio ||
+          widget.movie.id == 1399 ||
+          _currentIsHindiWatchServer,
             );
           } else {
             result = await DownloadService().startDownloadFromServer(
@@ -673,9 +1210,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
         function kickstart() {
           var v = document.querySelector('video');
           if (v && v.paused && v.currentTime === 0) {
+            v.muted = false;
+            v.volume = 1;
             v.play().catch(function() {
               v.muted = true;
-              v.play().catch(function(){});
+              v.play().then(function() {
+                // Autoplay needed mute to start; turn sound back on
+                // as soon as playback is running.
+                setTimeout(function() {
+                  v.muted = false;
+                  v.volume = 1;
+                }, 600);
+              }).catch(function(){});
             });
           }
           var btn = document.querySelector('.jw-display-icon-container, .vjs-big-play-button, button[aria-label="Play"], .play-icon, svg.lucide-play');
@@ -699,12 +1245,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 }
               });
             }
-            if (!v.paused && v.currentTime > 0 && window.StreamMaxBridge) {
-              window.StreamMaxBridge.postMessage('PLAYBACK_STARTED');
+            if (!v.paused && v.currentTime > 0) {
+              // Sound must stay ON on every server: players often start
+              // muted for autoplay and never unmute themselves.
+              if (v.muted) v.muted = false;
+              if (v.volume === 0) v.volume = 1;
+              if (window.StreamMaxBridge) {
+                window.StreamMaxBridge.postMessage('PLAYBACK_STARTED');
+              }
             }
           }
         }
-        setInterval(monitorPlay, 800);
+        setInterval(monitorPlay, 2000);
 
         function checkContent() {
           var b = document.body ? (document.body.innerText || '') : '';
@@ -786,6 +1338,21 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _handleAutoFallback(String reason, {bool allowWhenLoaded = false}) {
+    // Offline playback must never fall back to online servers: with
+    // Wi-Fi off that only produces a confusing internet error and ad
+    // pages instead of the downloaded file.
+    if (_isOfflineMode) {
+      _loadWatchdogTimer?.cancel();
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _allMirrorsExhausted = true;
+          _lastErrorReason =
+              'Downloaded file is phone par nahi chal rahi (codec masla ho sakta hai). Dobara download karke dekho.';
+        });
+      }
+      return;
+    }
     if (_playbackStarted) return;
     if (_hasLoadedSuccessfully && !allowWhenLoaded) return;
 
@@ -825,6 +1392,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _switchServer(int index, {bool auto = false}) {
     if (index < 0 || index >= _currentServers.length) return;
+    _prepareResumeForReload();
     _activeLoadToken++;
     _loadWatchdogTimer?.cancel();
     setState(() {
@@ -886,7 +1454,43 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _switchServer(_selectedServerIndex, auto: false);
   }
 
-  Future<void> _switchEpisode(Episode ep) async {
+  /// HD Hindi download picked from the episode list: switch to that
+  /// episode on the Play4u Hindi server; playback start then triggers
+  /// the live-stream download (same path as the download sheet).
+  void _downloadHindiEpisodeFromList(Episode ep) {
+    if (ep.episodeNumber == _currentEpisodeNumber) {
+      final idx =
+          _currentServers.indexWhere((s) => _isHindiWatchServer(s.url));
+      if (idx >= 0) {
+        if (idx == _selectedServerIndex) {
+          _downloadPlayingStream();
+        } else {
+          _pendingAutoDownload = true;
+          _switchServer(idx);
+        }
+        return;
+      }
+    }
+    _switchEpisode(ep, hindiDownload: true);
+  }
+
+  Future<void> _switchEpisode(Episode ep,
+      {bool hindiDownload = false}) async {
+    // Save the outgoing episode's progress before switching identity.
+    await _pollAndSaveProgress();
+    _saveProgressNow(force: true);
+    _progressSeason = ep.seasonNumber;
+    _progressEpisode = ep.episodeNumber;
+    _progressEpisodeTitle =
+        'S${ep.seasonNumber} E${ep.episodeNumber}: ${ep.name}';
+    _resumePositionSeconds = 0;
+    _resumeSeekApplied = false;
+    _resumeSeekFailed = false;
+    _resumeSeekInFlight = false;
+    _lastKnownPositionSeconds = 0;
+    _lastKnownDurationSeconds = 0;
+    _lastSavedPositionSeconds = -1;
+    await _loadResumePosition();
     _activeLoadToken++;
     _loadWatchdogTimer?.cancel();
     setState(() {
@@ -911,12 +1515,31 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
 
     if (!mounted) return;
+    var startIndex = 0;
     setState(() {
       _currentServers = resolved.servers;
+      _ensureGotHindiServer(ep.seasonNumber);
       _netMirrorStreamUrl = resolved.netMirrorUrl;
       _movieBoxStreamUrl = resolved.movieBoxUrl;
-      _selectedServerIndex = 0;
+      if (hindiDownload) {
+        final hindiIdx =
+            _currentServers.indexWhere((s) => _isHindiWatchServer(s.url));
+        if (hindiIdx >= 0) {
+          startIndex = hindiIdx;
+          _pendingAutoDownload = true;
+        }
+      }
+      _selectedServerIndex = startIndex;
     });
+    if (hindiDownload && !_pendingAutoDownload && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Is episode ka Hindi server nahi mila.'),
+          backgroundColor: Color(0xFF131720),
+          duration: Duration(seconds: 3),
+        ),
+      );
+    }
 
     if (resolved.servers.isEmpty) {
       setState(() {
@@ -928,7 +1551,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
 
     _startWatchdogTimer();
-    _loadActiveStream(resolved.servers.first.url);
+    _loadActiveStream(_currentServers[startIndex].url);
   }
 
   void _setVolume(double vol) {
@@ -989,6 +1612,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       return;
     }
 
+    _prepareResumeForReload();
     _activeLoadToken++;
     _loadWatchdogTimer?.cancel();
     setState(() {
@@ -1015,6 +1639,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _netMirrorStreamUrl = resolved.netMirrorUrl ?? _netMirrorStreamUrl;
       _movieBoxStreamUrl = resolved.movieBoxUrl ?? _movieBoxStreamUrl;
       _currentServers = resolved.servers;
+      _ensureGotHindiServer(widget.seasonNumber ?? 1);
       _selectedServerIndex = 0;
     });
 
@@ -1140,6 +1765,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             servers: _currentServers,
                             currentServerIndex: _selectedServerIndex,
                             isHindiAudio: _isHindiAudio,
+                            onHindiDownloadEpisode:
+                                _downloadHindiEpisodeFromList,
                           ),
                         ),
                       IconButton(
@@ -1148,6 +1775,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         tooltip: 'Cinema Mode',
                         onPressed: _toggleOrientation,
                       ),
+                      if (!_isOfflineMode)
+                        IconButton(
+                          icon: const Icon(Icons.cast_rounded,
+                              color: Colors.white, size: 22),
+                          tooltip: 'Cast to TV',
+                          onPressed: _castToTv,
+                        ),
                       if (!_isOfflineMode)
                         IconButton(
                           icon: const Icon(Icons.file_download_outlined,
@@ -1239,7 +1873,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                   Icon(Icons.dns_rounded,
                                       color: Color(0xFFE50914), size: 18),
                                   SizedBox(width: 10),
-                                  Text('Change Mirror',
+                                  Text('Change Server',
                                       style: TextStyle(
                                           color: Colors.white, fontSize: 13)),
                                 ],
@@ -1358,6 +1992,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         servers: _currentServers,
                         currentServerIndex: _selectedServerIndex,
                         isHindiAudio: _isHindiAudio,
+                        onHindiDownloadEpisode:
+                            _downloadHindiEpisodeFromList,
                       ),
                       onVolumeBrightnessTap: () => showVolumeBrightnessSheet(
                         context: context,

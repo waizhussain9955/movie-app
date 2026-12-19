@@ -1,3 +1,4 @@
+import '../widgets/ads/ad_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../main.dart';
@@ -7,10 +8,12 @@ import '../services/api_service.dart';
 import '../services/moviebox_service.dart';
 import '../services/player/stream_resolver_service.dart';
 import '../widgets/home/top_latest_slider.dart';
+import '../widgets/streammax_logo.dart';
 import 'movie_detail_screen.dart';
 import 'player_screen.dart';
 import 'provider_search_screen.dart';
 import '../services/firebase_service.dart';
+import '../services/watch_history_service.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -211,14 +214,8 @@ class _HomeScreenState extends State<HomeScreen> {
               scrolledUnderElevation: 0,
               title: Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFE50914).withValues(alpha: 0.15),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.play_circle_fill, color: Color(0xFFE50914), size: 26),
-                  ),
+                  // Original StreamMax logo (MDPI-01.svg).
+                  const StreamMaxLogo(size: 34),
                   const SizedBox(width: 8),
                   const Text(
                     'STREAMMAX',
@@ -341,6 +338,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
 
+            // ── 2a. Continue Watching (local watch history) ─────────────
+            if (_selectedCategory == 'All')
+              SliverToBoxAdapter(child: _buildContinueWatching()),
+
             // ── 2b. Provider system entry point (Dual Audio Downloads) ──
             // Opens the Stremio-style provider search (MLSBD / HDHub4u).
             // Additive only — no existing widget or behaviour changed.
@@ -436,10 +437,12 @@ class _HomeScreenState extends State<HomeScreen> {
             // ── 5. All Tab — Horizontal Movie Sections ──────────────
             if (_selectedCategory == 'All') ...[
               _buildSection(title: '🔥 Trending Worldwide',           movies: _trendingMovies),
+              const SliverToBoxAdapter(child: NativeAdWidget()),
               if (_pakistaniDramas.isNotEmpty)
                 _buildSection(title: '🇵🇰 Pakistani Drama Serials',     movies: _pakistaniDramas),
               _buildSection(title: '📺 Top TV Series & Shows',        movies: _series),
               _buildSection(title: '🇮🇳 Bollywood & Hindi Cinema',    movies: _bollywood),
+              const SliverToBoxAdapter(child: NativeAdWidget()),
               _buildSection(title: '🎬 Hollywood Blockbusters',       movies: _hollywood),
               _buildSection(title: '🎧 Hindi Dubbed Hollywood',       movies: _hindiDubbed),
               _buildSection(title: '💥 Action & Thrillers',           movies: _action),
@@ -447,7 +450,185 @@ class _HomeScreenState extends State<HomeScreen> {
               _buildSection(title: '⭐ Critically Acclaimed',         movies: _topRated),
             ],
 
+            const SliverToBoxAdapter(child: BannerAdWidget()),
             const SliverToBoxAdapter(child: SizedBox(height: 36)),
+          ],
+        ),
+      ),
+    );
+  }
+
+
+  // ── Continue Watching row (resume from local watch history) ────────
+  Widget _buildContinueWatching() {
+    return ValueListenableBuilder<int>(
+      valueListenable: WatchHistoryService().revision,
+      builder: (context, _, __) {
+        return FutureBuilder<List<WatchEntry>>(
+          future: WatchHistoryService().getAll(),
+          builder: (context, snapshot) {
+            final entries = (snapshot.data ?? const <WatchEntry>[])
+                .where((e) => !e.isFinished && e.positionSeconds >= 5)
+                .toList();
+            if (entries.isEmpty) return const SizedBox.shrink();
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 18, 16, 10),
+                  child: Text(
+                    '▶ Continue Watching',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: 168,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    itemCount: entries.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 12),
+                    itemBuilder: (context, i) =>
+                        _buildContinueCard(entries[i]),
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  String _formatRemaining(double seconds) {
+    final total = seconds.round();
+    if (total <= 0) return '';
+    final h = total ~/ 3600;
+    final m = (total % 3600) ~/ 60;
+    if (h > 0) return '${h}h ${m}m left';
+    if (m > 0) return '${m}m left';
+    return 'Less than a minute left';
+  }
+
+  Widget _buildContinueCard(WatchEntry entry) {
+    final imageUrl = entry.backdropUrl ?? entry.posterUrl;
+    return GestureDetector(
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => MovieDetailScreen(movie: entry.toMovie()),
+        ),
+      ),
+      onLongPress: () => WatchHistoryService().remove(entry.key),
+      child: SizedBox(
+        width: 220,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: imageUrl != null && imageUrl.isNotEmpty
+                      ? CachedNetworkImage(
+                          imageUrl: imageUrl,
+                          width: 220,
+                          height: 110,
+                          fit: BoxFit.cover,
+                          placeholder: (_, __) => Container(
+                            width: 220,
+                            height: 110,
+                            color: const Color(0xFF131720),
+                          ),
+                          errorWidget: (_, __, ___) => Container(
+                            width: 220,
+                            height: 110,
+                            color: const Color(0xFF131720),
+                            child: const Icon(Icons.movie_rounded,
+                                color: Colors.white24, size: 36),
+                          ),
+                        )
+                      : Container(
+                          width: 220,
+                          height: 110,
+                          color: const Color(0xFF131720),
+                          child: const Icon(Icons.movie_rounded,
+                              color: Colors.white24, size: 36),
+                        ),
+                ),
+                Positioned.fill(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.play_arrow_rounded,
+                          color: Colors.white, size: 26),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: GestureDetector(
+                    onTap: () => WatchHistoryService().remove(entry.key),
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.6),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.close_rounded,
+                          color: Colors.white, size: 16),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: ClipRRect(
+                    borderRadius: const BorderRadius.vertical(
+                        bottom: Radius.circular(14)),
+                    child: LinearProgressIndicator(
+                      value: entry.progress,
+                      minHeight: 4,
+                      backgroundColor: Colors.white24,
+                      valueColor: const AlwaysStoppedAnimation<Color>(
+                          Color(0xFFE50914)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              entry.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              [
+                if (entry.episodeLabel.isNotEmpty) entry.episodeLabel,
+                _formatRemaining(entry.remainingSeconds),
+              ].where((t) => t.isNotEmpty).join(' • '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                  color: Color(0xFF9EA3AE), fontSize: 11.5),
+            ),
           ],
         ),
       ),
@@ -540,7 +721,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildGridCard(Movie movie) {
-    final hasHindi = movie.isHindi || movie.isHindiDubbed || movie.isSouthIndian;
+    final hasHindi = movie.isHindi ||
+        movie.isHindiDubbed ||
+        movie.isSouthIndian ||
+        movie.id == 1399; // Game of Thrones (Hindi full eps via Providers)
     return GestureDetector(
       onTap: () => Navigator.push(
         context,
@@ -554,7 +738,7 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Container(
         decoration: BoxDecoration(
           color: const Color(0xFF131720),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(color: const Color(0xFF202634), width: 1),
           boxShadow: [
             BoxShadow(
@@ -758,8 +942,10 @@ class _HomeScreenState extends State<HomeScreen> {
               separatorBuilder: (_, _) => const SizedBox(width: 10),
               itemBuilder: (context, idx) {
                 final movie = movies[idx];
-                final hasHindi =
-                    movie.isHindi || movie.isHindiDubbed || movie.isSouthIndian;
+                final hasHindi = movie.isHindi ||
+                    movie.isHindiDubbed ||
+                    movie.isSouthIndian ||
+                    movie.id == 1399; // Game of Thrones (Hindi via Providers)
                 return GestureDetector(
                   onTap: () => Navigator.push(
                     context,
@@ -774,7 +960,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     width: 122,
                     decoration: BoxDecoration(
                       color: const Color(0xFF131720),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(14),
                       border: Border.all(color: const Color(0xFF202634), width: 1),
                       boxShadow: [
                         BoxShadow(

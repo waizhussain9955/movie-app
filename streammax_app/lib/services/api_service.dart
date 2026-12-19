@@ -254,6 +254,7 @@ class ApiService {
           runtime: d['runtime'],
           releaseDate: d['release_date'],
           originalLanguage: d['original_language'] ?? 'en',
+          imdbId: d['imdb_id'] as String?,
           servers: generateServers(d['id'] ?? id, isTv: false, imdbId: d['imdb_id'], originalLanguage: d['original_language']),
         );
       }
@@ -266,7 +267,7 @@ class ApiService {
   static Future<Map<String, dynamic>> getTVDetails(int id) async {
     try {
       final res = await http.get(
-        Uri.parse('$tmdbFallbackUrl/tv/$id?api_key=$tmdbApiKey'),
+        Uri.parse('$tmdbFallbackUrl/tv/$id?append_to_response=external_ids&api_key=$tmdbApiKey'),
       ).timeout(const Duration(seconds: 8));
 
       if (res.statusCode == 200) {
@@ -289,7 +290,8 @@ class ApiService {
           genres: (d['genres'] as List?)?.map((g) => g['name'].toString()).toList() ?? [],
           releaseDate: d['first_air_date'],
           originalLanguage: d['original_language'] ?? 'en',
-          servers: generateServers(d['id'] ?? id, isTv: true, season: 1, episode: 1, originalLanguage: d['original_language']),
+          imdbId: (d['external_ids'] as Map?)?['imdb_id'] as String?,
+          servers: generateServers(d['id'] ?? id, isTv: true, season: 1, episode: 1, imdbId: (d['external_ids'] as Map?)?['imdb_id'] as String?, originalLanguage: d['original_language']),
         );
 
         // Money Heist (71446): TMDB lists only 3 broadcast parts. Override with full 5 Netflix seasons!
@@ -452,6 +454,27 @@ class ApiService {
   }) {
     final List<StreamServer> list = [];
 
+    // HD Hindi server (Play4u): direct player by IMDb id, Hindi audio
+    // included. Replaces the old EmbedSu / VidSrc RIP / 2Embed servers.
+    void addHdHindiServer() {
+      final imdb = (imdbId != null && imdbId!.isNotEmpty)
+          ? imdbId!
+          : (id == 1399 ? 'tt0944947' : null);
+      if (imdb == null) return;
+      final s = season.toString().padLeft(2, '0');
+      final e = episode.toString().padLeft(2, '0');
+      list.add(
+        StreamServer(
+          id: list.length + 1,
+          name: 'Server ${list.length + 1} (🇮🇳 HD Hindi)',
+          quality: '1080p HD',
+          url: isTv
+              ? 'https://play4u.org/series/$imdb/s-$s/ep-$e'
+              : 'https://play4u.org/$imdb',
+        ),
+      );
+    }
+
     // 1. MovieBox Direct HD MP4 Stream (100% clean direct CDN playback — fastest start)
     if (movieBoxStreamUrl != null && movieBoxStreamUrl.isNotEmpty) {
       list.add(
@@ -526,25 +549,8 @@ class ApiService {
             quality: '1080p HD',
             url: 'https://vidsrc.to/embed/tv/$id/$season/$episode',
           ),
-          StreamServer(
-            id: list.length + 5,
-            name: 'Server ${list.length + 5} (EmbedSu Ultra)',
-            quality: '1080p HD',
-            url: 'https://embed.su/embed/tv/$id/$season/$episode',
-          ),
-          StreamServer(
-            id: list.length + 6,
-            name: 'Server ${list.length + 6} (2Embed Pro)',
-            quality: '720p',
-            url: 'https://www.2embed.cc/embedtv/$id&s=$season&e=$episode',
-          ),
-          StreamServer(
-            id: list.length + 7,
-            name: 'Server ${list.length + 7} (VidSrc RIP Direct)',
-            quality: '1080p HD',
-            url: 'https://vidsrc.rip/embed/tv/$id/$season/$episode',
-          ),
         ]);
+        addHdHindiServer();
         return list;
       }
 
@@ -574,25 +580,8 @@ class ApiService {
             quality: '1080p HD',
             url: 'https://vidsrc.net/embed/tv?tmdb=$id&season=$season&episode=$episode',
           ),
-          StreamServer(
-            id: list.length + 5,
-            name: 'Server ${list.length + 5} (EmbedSu Ultra - Hindi/Eng)',
-            quality: '1080p HD',
-            url: 'https://embed.su/embed/tv/$id/$season/$episode',
-          ),
-          StreamServer(
-            id: list.length + 6,
-            name: 'Server ${list.length + 6} (VidSrc RIP Direct)',
-            quality: '1080p HD',
-            url: 'https://vidsrc.rip/embed/tv/$id/$season/$episode',
-          ),
-          StreamServer(
-            id: list.length + 7,
-            name: 'Server ${list.length + 7} (2Embed Pro)',
-            quality: '720p',
-            url: 'https://www.2embed.cc/embedtv/$id&s=$season&e=$episode',
-          ),
         ]);
+        addHdHindiServer();
         return list;
       }
 
@@ -621,25 +610,8 @@ class ApiService {
           quality: '1080p HD',
           url: 'https://vidsrc.net/embed/tv?tmdb=$id&season=$season&episode=$episode',
         ),
-        StreamServer(
-          id: list.length + 5,
-          name: 'Server ${list.length + 5} (EmbedSu Ultra)',
-          quality: '1080p HD',
-          url: 'https://embed.su/embed/tv/$id/$season/$episode',
-        ),
-        StreamServer(
-          id: list.length + 6,
-          name: 'Server ${list.length + 6} (VidSrc RIP Direct)',
-          quality: '1080p HD',
-          url: 'https://vidsrc.rip/embed/tv/$id/$season/$episode',
-        ),
-        StreamServer(
-          id: list.length + 7,
-          name: 'Server ${list.length + 7} (2Embed Pro)',
-          quality: '720p',
-          url: 'https://www.2embed.cc/embedtv/$id&s=$season&e=$episode',
-        ),
       ]);
+      addHdHindiServer();
       return list;
     } else {
       // Pakistani Cinema / Urdu Movies
@@ -669,25 +641,8 @@ class ApiService {
             quality: '1080p HD',
             url: 'https://vidsrc.net/embed/movie?tmdb=$id',
           ),
-          StreamServer(
-            id: list.length + 5,
-            name: 'Server ${list.length + 5} (EmbedSu Ultra)',
-            quality: '1080p HD',
-            url: 'https://embed.su/embed/movie/$id',
-          ),
-          StreamServer(
-            id: list.length + 6,
-            name: 'Server ${list.length + 6} (VidSrc RIP Direct)',
-            quality: '1080p HD',
-            url: 'https://vidsrc.rip/embed/movie/$id',
-          ),
-          StreamServer(
-            id: list.length + 7,
-            name: 'Server ${list.length + 7} (2Embed Pro)',
-            quality: '720p',
-            url: 'https://www.2embed.cc/embed/$id',
-          ),
         ]);
+        addHdHindiServer();
         return list;
       }
 
@@ -717,25 +672,8 @@ class ApiService {
             quality: '1080p HD',
             url: 'https://vidsrc.net/embed/movie?tmdb=$id',
           ),
-          StreamServer(
-            id: list.length + 5,
-            name: 'Server ${list.length + 5} (EmbedSu Ultra - Hindi/Eng)',
-            quality: '1080p HD',
-            url: 'https://embed.su/embed/movie/$id',
-          ),
-          StreamServer(
-            id: list.length + 6,
-            name: 'Server ${list.length + 6} (VidSrc RIP Direct)',
-            quality: '1080p HD',
-            url: 'https://vidsrc.rip/embed/movie/$id',
-          ),
-          StreamServer(
-            id: list.length + 7,
-            name: 'Server ${list.length + 7} (2Embed Pro)',
-            quality: '720p',
-            url: 'https://www.2embed.cc/embed/$id',
-          ),
         ]);
+        addHdHindiServer();
         return list;
       }
 
@@ -764,25 +702,8 @@ class ApiService {
           quality: '1080p HD',
           url: 'https://vidsrc.net/embed/movie?tmdb=$id',
         ),
-        StreamServer(
-          id: list.length + 5,
-          name: 'Server ${list.length + 5} (EmbedSu Ultra)',
-          quality: '1080p HD',
-          url: 'https://embed.su/embed/movie/$id',
-        ),
-        StreamServer(
-          id: list.length + 6,
-          name: 'Server ${list.length + 6} (VidSrc RIP Direct)',
-          quality: '1080p HD',
-          url: 'https://vidsrc.rip/embed/movie/$id',
-        ),
-        StreamServer(
-          id: list.length + 7,
-          name: 'Server ${list.length + 7} (2Embed Pro)',
-          quality: '720p',
-          url: 'https://www.2embed.cc/embed/$id',
-        ),
       ]);
+      addHdHindiServer();
       return list;
     }
   }

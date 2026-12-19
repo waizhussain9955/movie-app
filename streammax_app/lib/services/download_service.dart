@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -379,14 +380,24 @@ class DownloadService {
     return true;
   }
 
-  /// True when [rawUrl] points at an HLS playlist (.m3u8/.m3u). Playlists
-  /// are not downloadable media, so they are rejected as a download source
-  /// instead of being saved as a .mp4 file.
+  /// True when [rawUrl] points at an HLS playlist. Playlists are not
+  /// downloadable media files, so they go through the segment downloader
+  /// instead of being saved as a .mp4 file. Besides .m3u8/.m3u, some
+  /// players disguise the master playlist under a /range/<token>.css
+  /// path (HDPlay4u Hindi stream, verified live 2026-12-18: the captured
+  /// URL ends in .css, so an extension-only check discarded it and the
+  /// download dead-ended). Keep this in step with the capture script's
+  /// isHls() in player_screen.dart.
   static bool isHlsPlaylistUrl(String? rawUrl) {
     if (rawUrl == null) return false;
     final clean =
         rawUrl.split('#referer=').first.split('?').first.trim().toLowerCase();
-    return clean.endsWith('.m3u8') || clean.endsWith('.m3u');
+    if (clean.endsWith('.m3u8') || clean.endsWith('.m3u')) return true;
+    final path = Uri.tryParse(clean)?.path ?? clean;
+    return path.contains('/range/') ||
+        path.contains('/hls/') ||
+        path.contains('playlist') ||
+        path.contains('manifest');
   }
 
   static String _noDirectMp4Message(bool isEpisode) => isEpisode
@@ -541,10 +552,16 @@ class DownloadService {
       final prefs = await SharedPreferences.getInstance();
       final savedList = prefs.getStringList(_storageKey) ?? [];
       final loadedItems = <DownloadItem>[];
+      // Downloads that were actively downloading/resolving when the app
+      // was closed (swiped away / killed) — as opposed to ones the user
+      // paused themselves. These auto-resume below.
+      final interrupted = <DownloadItem>[];
 
       for (final raw in savedList) {
         try {
-          final item = DownloadItem.fromJson(json.decode(raw));
+          final decoded = json.decode(raw) as Map<String, dynamic>;
+          final rawStatus = decoded['status'] as String?;
+          final item = DownloadItem.fromJson(decoded);
           if (item.isCompleted) {
             // Verify completed file actually exists on disk with non-zero bytes
             if (item.localPath != null &&
@@ -555,12 +572,36 @@ class DownloadService {
           } else if (item.status == DownloadStatus.paused ||
               item.status == DownloadStatus.failed) {
             loadedItems.add(item);
+            if (rawStatus == DownloadStatus.downloading.name ||
+                rawStatus == DownloadStatus.resolving.name) {
+              interrupted.add(item);
+            }
           }
         } catch (_) {}
       }
 
       downloadsNotifier.value = loadedItems;
       _isInitialized = true;
+
+      // Auto-resume downloads interrupted by the app being closed, so
+      // reopening the app picks them straight back up. Downloads the
+      // user paused manually stay paused. Fire-and-forget: init() is
+      // awaited before runApp and must not block startup.
+      for (final item in interrupted) {
+        debugPrint(
+            '[DownloadService] Auto-resuming interrupted download: ${item.movie.title}');
+        unawaited(resumeDownload(
+          item.movie.id,
+          season: item.seasonNumber,
+          episode: item.episodeNumber,
+        ).catchError((Object e) {
+          debugPrint('[DownloadService] Auto-resume failed: $e');
+          return const DownloadResult(
+            outcome: DownloadOutcome.failed,
+            message: 'Auto-resume failed.',
+          );
+        }));
+      }
     } catch (e) {
       debugPrint('[DownloadService] Error loading persistent downloads: $e');
     }
@@ -576,8 +617,72 @@ class DownloadService {
     }
   }
 
+  // ── Background downloading (Android foreground service) ────────────
+  // The service only keeps this process alive + shows a notification;
+  // all download/resolver logic is unchanged. Force-stopping the app
+  // from Android Settings still kills in-flight downloads.
+  static const MethodChannel _downloadChannel =
+      MethodChannel('com.waiz.streammax/download_service');
+  bool _foregroundServiceRunning = false;
+  String _lastNotificationKey = '';
+
   void _notify() {
     downloadsNotifier.value = List.from(items);
+    _syncForegroundService();
+  }
+
+  void _syncForegroundService() {
+    if (!Platform.isAndroid) return;
+    final active = items
+        .where((i) =>
+            i.status == DownloadStatus.downloading ||
+            i.status == DownloadStatus.resolving)
+        .toList();
+    if (active.isEmpty) {
+      if (_foregroundServiceRunning) {
+        _foregroundServiceRunning = false;
+        _lastNotificationKey = '';
+        _downloadChannel.invokeMethod('stop').catchError((_) => null);
+      }
+      return;
+    }
+    final first = active.first;
+    final percent = (first.progress * 100).round().clamp(0, 100);
+    final title = active.length == 1
+        ? 'Downloading ${first.movie.title}'
+        : 'Downloading ${active.length} titles';
+    final text = first.status == DownloadStatus.resolving
+        ? 'Preparing download...'
+        : '$percent% • ${first.speed}';
+    // Throttle: key on title + integer percent + status only, NOT on the
+    // speed text (which changes on every chunk). At most ~100 updates
+    // per download reach Android.
+    final key = '$title|$percent|${first.status}';
+    if (_foregroundServiceRunning && key == _lastNotificationKey) return;
+    _lastNotificationKey = key;
+    final method = _foregroundServiceRunning ? 'update' : 'start';
+    if (!_foregroundServiceRunning) {
+      // First active download: ask Android to exempt StreamMax from
+      // battery optimization (once), so OEM battery savers (Tecno/HiOS
+      // etc.) are less likely to kill the download in the background.
+      unawaited(_requestBatteryExemptionOnce());
+    }
+    _foregroundServiceRunning = true;
+    _downloadChannel.invokeMethod(method, {
+      'title': title,
+      'text': text,
+      'progress':
+          first.status == DownloadStatus.resolving ? -1 : percent,
+    }).catchError((_) => null);
+  }
+
+  Future<void> _requestBatteryExemptionOnce() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool('battery_exemption_requested') ?? false) return;
+      await prefs.setBool('battery_exemption_requested', true);
+      await _downloadChannel.invokeMethod('requestBatteryExemption');
+    } catch (_) {}
   }
 
   static final Map<String, String> _webHeaders = {
@@ -595,7 +700,9 @@ class DownloadService {
     return pathLower.endsWith('.mp4') ||
         pathLower.endsWith('.mkv') ||
         pathLower.contains('/api/file/') ||
-        ((hostLower.endsWith('.r2.dev') || hostLower.endsWith('.workers.dev')) &&
+        ((hostLower.endsWith('.r2.dev') ||
+                hostLower.endsWith('.r2.cloudflarestorage.com') ||
+                hostLower.endsWith('.workers.dev')) &&
             !pathLower.endsWith('.html'));
   }
 
@@ -773,10 +880,13 @@ class DownloadService {
 
       // Step 1: hblinks / hubdrive / hubcdn / hubcloud chains
       if (hostLower.contains('hblinks.')) {
+        // HubCloud/HubDrive first: the HubCDN "Instant" files behind
+        // these pages are dead (Googleusercontent 404, verified
+        // 2026-12-18 on GOT S1/S2), HubCloud resolves to a live file.
         for (final pat in [
-          RegExp(r'href=["\x27](https?://hubcdn\.[^"\x27]+)["\x27]', caseSensitive: false),
-          RegExp(r'href=["\x27](https?://hubdrive\.[^"\x27]+)["\x27]', caseSensitive: false),
           RegExp(r'href=["\x27](https?://hubcloud\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://hubdrive\.[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://hubcdn\.[^"\x27]+)["\x27]', caseSensitive: false),
           RegExp(r'href=["\x27](https?://pixeldrain\.[^"\x27]+)["\x27]', caseSensitive: false),
           RegExp(r'href=["\x27]([^"\x27]+\.(?:mp4|mkv)(?:\?[^"\x27]*)?)["\x27]', caseSensitive: false),
         ]) {
@@ -812,7 +922,12 @@ class DownloadService {
 
       if (hostLower.contains('hubcloud.') || hostLower.contains('gamerxyt.')) {
         for (final pat in [
+          // The live file sits on r2.cloudflarestorage.com (206 range
+          // verified 2026-12-18); the workers.dev mirror on the same
+          // page returns 403, so it must come last.
+          RegExp(r'href=["\x27](https?://[^"\x27]+\.r2\.cloudflarestorage\.com/[^"\x27]+)["\x27]', caseSensitive: false),
           RegExp(r'href=["\x27](https?://[^"\x27]+\.r2\.dev/[^"\x27]+)["\x27]', caseSensitive: false),
+          RegExp(r'href=["\x27](https?://[^"\x27]+\.(?:mp4|mkv)(?:\?[^"\x27]*)?)["\x27]', caseSensitive: false),
           RegExp(r'href=["\x27](https?://[^"\x27]+\.workers\.dev/[^"\x27]+)["\x27]', caseSensitive: false),
           RegExp(r'href=["\x27](https?://pixeldrain\.[^"\x27]+)["\x27]', caseSensitive: false),
           RegExp(r'href=["\x27](https?://gamerxyt\.com/hubcloud\.php[^"\x27]+)["\x27]', caseSensitive: false),
@@ -825,6 +940,7 @@ class DownloadService {
 
       // Generic direct media anchor fallback inside intermediate page
       for (final pat in [
+        RegExp(r'href=["\x27](https?://[^"\x27]+\.r2\.cloudflarestorage\.com/[^"\x27]+)["\x27]', caseSensitive: false),
         RegExp(r'href=["\x27](https?://[^"\x27]+\.r2\.dev/[^"\x27]+)["\x27]', caseSensitive: false),
         RegExp(r'href=["\x27](https?://[^"\x27]+\.(?:mp4|mkv)(?:\?[^"\x27]*)?)["\x27]', caseSensitive: false),
       ]) {
@@ -987,6 +1103,7 @@ class DownloadService {
     int? season,
     int? episode,
     String? episodeTitle,
+    bool isHindiAudio = false,
   }) async {
     final prepared = await _prepareDownload(
       movie,
@@ -1054,7 +1171,7 @@ class DownloadService {
             isTv: movie.mediaType == 'tv',
             season: season ?? 1,
             episode: episode ?? 1,
-            preferHindi: movie.prefersHindiDubByDefault,
+            preferHindi: isHindiAudio || movie.prefersHindiDubByDefault,
             preferredQuality: SettingsService().defaultQuality,
           ).timeout(const Duration(seconds: 12), onTimeout: () => null);
           if (mbMatch != null &&
@@ -1139,7 +1256,7 @@ class DownloadService {
           saveDir,
           cleanVideoSource,
           refererHeader,
-          preferHindi: movie.prefersHindiDubByDefault,
+          preferHindi: isHindiAudio || movie.prefersHindiDubByDefault,
         ));
         return const DownloadResult(
           outcome: DownloadOutcome.started,
@@ -1457,7 +1574,14 @@ class DownloadService {
       Future<String?> fetchText(String url) async {
         final req = http.Request('GET', Uri.parse(url));
         req.headers['User-Agent'] = _webHeaders['User-Agent']!;
-        if (refererHeader != null) req.headers['Referer'] = refererHeader;
+        if (refererHeader != null) {
+          req.headers['Referer'] = refererHeader;
+          // Browser XHR from the player page also sends Origin; some
+          // stream hosts check it before serving the playlist.
+          try {
+            req.headers['Origin'] = Uri.parse(refererHeader).origin;
+          } catch (_) {}
+        }
         final res =
             await client.send(req).timeout(const Duration(seconds: 20));
         if (res.statusCode != 200) {
@@ -1568,7 +1692,12 @@ class DownloadService {
       Future<bool> fetchSegment(String url, File out) async {
         final req = http.Request('GET', Uri.parse(url));
         req.headers['User-Agent'] = _webHeaders['User-Agent']!;
-        if (refererHeader != null) req.headers['Referer'] = refererHeader;
+        if (refererHeader != null) {
+          req.headers['Referer'] = refererHeader;
+          try {
+            req.headers['Origin'] = Uri.parse(refererHeader).origin;
+          } catch (_) {}
+        }
         final res =
             await client.send(req).timeout(const Duration(seconds: 25));
         if (res.statusCode != 200 && res.statusCode != 206) return false;
@@ -1617,7 +1746,68 @@ class DownloadService {
       item.speed = 'Downloading HLS segments...';
       _notify();
 
-      for (var i = 0; i < video.segmentUris.length; i++) {
+      // Segments download 8-at-a-time: one-by-one over a slow CDN took
+      // far too long for a full episode (1702 segments). Order on disk
+      // is by index, so parallelism does not affect playback.
+      Future<bool> downloadSegments(
+          List<String> uris, String prefix) async {
+        var next = 0;
+        var failed = false;
+        Future<void> worker() async {
+          while (!failed &&
+              !task.cancelRequested &&
+              !task.pauseRequested) {
+            final i = next++;
+            if (i >= uris.length) return;
+            final name = '${prefix}_${i.toString().padLeft(3, '0')}.ts';
+            var ok = false;
+            for (var attempt = 0; attempt < 3 && !ok; attempt++) {
+              try {
+                ok = await fetchSegment(
+                    uris[i], File('${hlsDir.path}/$name'));
+              } catch (_) {
+                ok = false;
+              }
+              if (!ok && attempt < 2) {
+                await Future.delayed(
+                    Duration(milliseconds: 500 * (attempt + 1)));
+              }
+            }
+            if (!ok) {
+              failed = true;
+              return;
+            }
+            doneSegments++;
+            bumpProgress();
+          }
+        }
+
+        await Future.wait(List.generate(8, (_) => worker()));
+        return !failed;
+      }
+
+      final videoOk = await downloadSegments(video.segmentUris, 'seg');
+      if (task.cancelRequested) {
+        await _safeDeleteDir(hlsDir);
+        return;
+      }
+      if (task.pauseRequested) {
+        item.status = DownloadStatus.paused;
+        item.isCompleted = false;
+        item.speed = 'Paused';
+        _notify();
+        await _saveToStorage();
+        return;
+      }
+      if (!videoOk) {
+        await fail(
+            'A video segment failed to download for "${item.displayTitle}". Try another server.');
+        return;
+      }
+
+      final audioPl = audio;
+      if (audioPl != null) {
+        final audioOk = await downloadSegments(audioPl.segmentUris, 'aud');
         if (task.cancelRequested) {
           await _safeDeleteDir(hlsDir);
           return;
@@ -1630,46 +1820,12 @@ class DownloadService {
           await _saveToStorage();
           return;
         }
-        final name = 'seg_${i.toString().padLeft(3, '0')}.ts';
-        final ok = await fetchSegment(
-            video.segmentUris[i], File('${hlsDir.path}/$name'));
-        if (!ok) {
-          await fail(
-              'A video segment failed to download for "${item.displayTitle}". Try another server.');
-          return;
-        }
-        doneSegments++;
-        bumpProgress();
-      }
-
-      final audioPl = audio;
-      if (audioPl != null) {
-        for (var i = 0; i < audioPl.segmentUris.length; i++) {
-          if (task.cancelRequested) {
-            await _safeDeleteDir(hlsDir);
-            return;
-          }
-          if (task.pauseRequested) {
-            item.status = DownloadStatus.paused;
-            item.isCompleted = false;
-            item.speed = 'Paused';
-            _notify();
-            await _saveToStorage();
-            return;
-          }
-          final name = 'aud_${i.toString().padLeft(3, '0')}.ts';
-          final ok = await fetchSegment(
-              audioPl.segmentUris[i], File('${hlsDir.path}/$name'));
-          if (!ok) {
-            // A failed audio segment must not kill a good video download:
-            // keep the video and drop the audio track.
-            debugPrint(
-                '[DownloadService] HLS audio segment $i failed, dropping audio track.');
-            audio = null;
-            break;
-          }
-          doneSegments++;
-          bumpProgress();
+        if (!audioOk) {
+          // A failed audio segment must not kill a good video download:
+          // keep the video and drop the audio track.
+          debugPrint(
+              '[DownloadService] HLS audio segment failed, dropping audio track.');
+          audio = null;
         }
       }
 
@@ -1965,6 +2121,7 @@ class DownloadService {
           episode: ep.episodeNumber,
           isHindiAudio: isHindiAudio,
           originalLanguage: movie.originalLanguage,
+          imdbId: movie.imdbId,
         );
         final epServer = (serverIndex >= 0 && serverIndex < epServers.length)
             ? epServers[serverIndex]

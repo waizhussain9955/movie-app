@@ -2,15 +2,16 @@ import 'package:http/http.dart' as http;
 
 import 'provider.dart';
 
-/// HDHub4u (hdhubinfo.com) — WordPress download index ("HDHub4u Official"
+/// HDHub4u (hdhub4v.cc; domain moved from hdhubinfo.com, verified
+/// 2026-12-18 — old domain 301-redirects here) — WordPress download index ("HDHub4u Official"
 /// 2026 catalog) with a rich Hindi dual-audio catalogue (Hindi Dubbed
 /// Movies, South Hindi Dubbed, Dual Audio Packs categories).
 ///
-/// v2 SEARCH (sitemap): `hdhubinfo.com/?s=<query>` IGNORES the query and
+/// v2 SEARCH (sitemap): `hdhub4v.cc/?s=<query>` IGNORES the query and
 /// always returns the same Latest Releases list (~10 items), so the v1
 /// provider could never find old titles (Game of Thrones returned []).
 /// The site DOES publish a sitemap index (verified 2026-11-14 via curl):
-///   https://hdhubinfo.com/sitemap.xml
+///   https://hdhub4v.cc/sitemap.xml
 ///     -> sitemap-posts-1.xml (5,002 URLs) + sitemap-posts-2.xml (5,000)
 ///        + sitemap-posts-3.xml (4,396) = ~14,400 post URLs, ~2.3MB.
 /// [search] now matches the query against those post-URL slugs
@@ -39,7 +40,7 @@ class HdHub4uProvider implements ContentProvider {
   @override
   Future<String?> Function(String url)? webViewFetch;
 
-  static const _base = 'https://hdhubinfo.com';
+  static const _base = 'https://hdhub4v.cc';
 
   static const _headers = <String, String>{
     'User-Agent':
@@ -51,19 +52,21 @@ class HdHub4uProvider implements ContentProvider {
 
   static const _downloadHosts = <String>[
     'hubcdn.club',
+    'hubcdn.wiki', // per-episode "Instant" links (verified on GOT S1-S8)
     'hubdrive.blog',
     'hblinks.lol',
     '4khdhub.one',
   ];
 
   static const _watchHosts = <String>[
+    'hdplay4u.tv', // per-season "Watch" link (verified on GOT S1-S8)
     'playdrive.vip',
     'hdstream4u.com',
   ];
 
   /// Sitemap index (verified 2026-11-14): lists sitemap-posts-1/2/3.xml
   /// (~14,400 post URLs) + sitemap-categories.xml.
-  static const _sitemapIndex = 'https://hdhubinfo.com/sitemap.xml';
+  static const _sitemapIndex = 'https://hdhub4v.cc/sitemap.xml';
 
   /// In-memory cache of all post URLs from the sitemaps, 60-minute TTL.
   /// One in-flight fetch is shared by concurrent searches.
@@ -107,7 +110,7 @@ class HdHub4uProvider implements ContentProvider {
           .timeout(const Duration(seconds: 15));
       if (indexRes.statusCode == 200) {
         sitemapUrls = RegExp(
-          r'<loc>(https://hdhubinfo\.com/sitemap-posts[^<]*\.xml)</loc>',
+          r'<loc>(https://hdhub4v\.cc/sitemap-posts[^<]*\.xml)</loc>',
         ).allMatches(indexRes.body).map((m) => m.group(1)!).toList();
       }
     } catch (_) {}
@@ -115,9 +118,9 @@ class HdHub4uProvider implements ContentProvider {
     // Fallback if sitemap index timed out or failed
     if (sitemapUrls.isEmpty) {
       sitemapUrls = [
-        'https://hdhubinfo.com/sitemap-posts-1.xml',
-        'https://hdhubinfo.com/sitemap-posts-2.xml',
-        'https://hdhubinfo.com/sitemap-posts-3.xml',
+        'https://hdhub4v.cc/sitemap-posts-1.xml',
+        'https://hdhub4v.cc/sitemap-posts-2.xml',
+        'https://hdhub4v.cc/sitemap-posts-3.xml',
       ];
     }
 
@@ -129,7 +132,7 @@ class HdHub4uProvider implements ContentProvider {
           .catchError((_) => '')),
     );
     final urls = <String>{};
-    final locRe = RegExp(r'<loc>(https://hdhubinfo\.com/[^<]+)</loc>');
+    final locRe = RegExp(r'<loc>(https://hdhub4v\.cc/[^<]+)</loc>');
     for (final body in bodies) {
       for (final m in locRe.allMatches(body)) {
         urls.add(m.group(1)!);
@@ -218,7 +221,7 @@ class HdHub4uProvider implements ContentProvider {
 
     // 1) JSON-LD ItemList — the most reliable source (url + name pairs).
     final ldRe =
-        RegExp(r'"url":"(https://hdhubinfo\.com/[^"]+)","name":"([^"]+)"');
+        RegExp(r'"url":"(https://hdhub4v\.cc/[^"]+)","name":"([^"]+)"');
     for (final m in ldRe.allMatches(html)) {
       final href = m.group(1)!;
       final title = stripHtmlTags(m.group(2)!);
@@ -278,7 +281,23 @@ class HdHub4uProvider implements ContentProvider {
     );
     for (final m in anchorRe.allMatches(html)) {
       final href = m.group(1)!;
-      final label = stripHtmlTags(m.group(2)!);
+      var label = stripHtmlTags(m.group(2)!).trim();
+      // Per-episode rows look like: E01 - <a>Drive</a> | <a>Instant</a> |
+      // <a>Watch ...</a>. The anchor text alone repeats for every episode,
+      // so prefix the episode marker that precedes the row (within the
+      // same <h4>) to keep links distinguishable in the sheet/download.
+      if (label == 'Drive' || label == 'Instant' || label.startsWith('Watch')) {
+        final start = m.start > 400 ? m.start - 400 : 0;
+        final before = html.substring(start, m.start);
+        final rowStart = before.lastIndexOf('<h4');
+        final row = rowStart >= 0 ? before.substring(rowStart) : '';
+        final ep = RegExp(r'\bE(\d{1,2})\b').firstMatch(row);
+        if (ep != null) {
+          label = label.startsWith('Watch')
+              ? 'Watch (full season)'
+              : 'E${ep.group(1)!.padLeft(2, '0')} - $label';
+        }
+      }
       // Skip bare-homepage links (e.g. the "4K Movies" nav link to
       // https://4khdhub.one) — real file links always carry a path.
       final uri = Uri.tryParse(href);

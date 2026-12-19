@@ -23,7 +23,16 @@ class ProviderSearchScreen extends StatefulWidget {
   final String? initialQuery;
   final Movie? movie;
 
-  const ProviderSearchScreen({super.key, this.initialQuery, this.movie});
+  /// 'all' | 'mlsbd' | 'hdhub4u' — Game of Thrones Hindi opens straight
+  /// on HDHub4u so all 8 Hindi seasons list in one place, no MLSBD mix.
+  final String initialProvider;
+
+  const ProviderSearchScreen({
+    super.key,
+    this.initialQuery,
+    this.movie,
+    this.initialProvider = 'all',
+  });
 
   @override
   State<ProviderSearchScreen> createState() => _ProviderSearchScreenState();
@@ -34,7 +43,7 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
   List<ProviderListing> _results = [];
   bool _isSearching = false;
   bool _hasSearched = false;
-  String _selectedProvider = 'all'; // 'all' | 'mlsbd' | 'hdhub4u'
+  late String _selectedProvider; // 'all' | 'mlsbd' | 'hdhub4u'
 
   /// Hidden WebView that lets the MLSBD provider fetch past Cloudflare.
   /// Mounted as a 1x1 box at the bottom of this screen (see build).
@@ -43,6 +52,7 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
   @override
   void initState() {
     super.initState();
+    _selectedProvider = widget.initialProvider;
     _webViewFetcher = WebViewFetcher();
     // MLSBD is behind Cloudflare: plain http.get gets 403, so give the
     // MLSBD provider the hidden-WebView fetch as a fallback.
@@ -96,8 +106,21 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
                 );
       }
       if (!mounted) return;
+      // Season packs in order (Season 1, 2, 3...) so a Hindi series
+      // reads top-to-bottom; other listings keep their search rank.
+      int seasonOf(ProviderListing l) {
+        final m = RegExp(r'season\s*(\d+)', caseSensitive: false)
+            .firstMatch(l.title);
+        return m == null ? 999 : int.parse(m.group(1)!);
+      }
+
+      final indexed = res.asMap().entries.toList()
+        ..sort((a, b) {
+          final bySeason = seasonOf(a.value).compareTo(seasonOf(b.value));
+          return bySeason != 0 ? bySeason : a.key.compareTo(b.key);
+        });
       setState(() {
-        _results = res;
+        _results = indexed.map((e) => e.value).toList();
         _isSearching = false;
       });
     } catch (_) {
@@ -246,7 +269,7 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          ...links.map((link) => _buildLinkTile(link, listing)),
+                          ...links.map((link) => _buildLinkTile(link, listing, links)),
                           const SizedBox(height: 16),
                         ],
                       ),
@@ -261,7 +284,8 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
     );
   }
 
-  Widget _buildLinkTile(ProviderLink link, ProviderListing listing) {
+  Widget _buildLinkTile(
+      ProviderLink link, ProviderListing listing, List<ProviderLink> allLinks) {
     final isWatch = link.kind == 'watch';
     final host = Uri.tryParse(link.url)?.host ?? '';
     return Container(
@@ -327,10 +351,54 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
               ),
             );
             final movie = widget.movie ?? _fallbackMovie(listing);
+            // Season/episode identity: without it every provider download
+            // of a series shares the movie-id key and file, so episode 2
+            // collides with episode 1 ("already downloaded"). Parse the
+            // season from the listing title ("Season 1" / "S08") and the
+            // episode from the link label ("E01 - Drive"); season packs
+            // (no episode in the label) use episode 0 for that season.
+            final seasonMatch =
+                RegExp(r'\bSeason\s*(\d{1,2})\b', caseSensitive: false)
+                        .firstMatch(listing.title) ??
+                    RegExp(r'\bS(\d{1,2})\b').firstMatch(listing.title);
+            final seasonNum = seasonMatch == null
+                ? null
+                : int.tryParse(seasonMatch.group(1)!);
+            final epMatch =
+                RegExp(r'\bE(\d{1,2})\b').firstMatch(link.label);
+            final epNum = seasonNum == null
+                ? null
+                : (epMatch == null
+                    ? 0
+                    : int.tryParse(epMatch.group(1)!) ?? 0);
+            // HubCDN "Instant" files are dead (Googleusercontent 404,
+            // verified 2026-12-18); the same episode's Drive link
+            // resolves to a live file, so download through that.
+            var downloadUrl = link.url;
+            if ((Uri.tryParse(link.url)?.host ?? '').contains('hubcdn.')) {
+              final epLabel =
+                  RegExp(r'^E(\d{1,2})\b').firstMatch(link.label)?.group(1);
+              for (final other in allLinks) {
+                if ((Uri.tryParse(other.url)?.host ?? '')
+                        .contains('hubdrive.') &&
+                    (epLabel == null ||
+                        other.label.startsWith('E$epLabel'))) {
+                  downloadUrl = other.url;
+                  break;
+                }
+              }
+            }
             final result = await DownloadService().startDownload(
               movie,
-              downloadUrl: link.url,
+              downloadUrl: downloadUrl,
               customTitle: '${listing.title} (${link.label})',
+              season: seasonNum,
+              episode: epNum,
+              episodeTitle: seasonNum == null
+                  ? null
+                  : (epNum == 0
+                      ? 'Season $seasonNum Hindi Pack (${link.label})'
+                      : 'S$seasonNum E$epNum Hindi (${link.label})'),
             );
             if (!mounted) return;
             messenger.hideCurrentSnackBar();

@@ -98,6 +98,7 @@ class StreamResolverService {
       netMirrorStreamUrl: netMirrorUrl,
       movieBoxStreamUrl: movieBoxUrl,
       originalLanguage: movie.originalLanguage,
+      imdbId: movie.imdbId,
     );
 
     // Filter out any malformed/invalid URLs before handing to PlayerScreen

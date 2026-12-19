@@ -1,3 +1,4 @@
+import '../services/ads_service.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../models/movie.dart';
@@ -7,6 +8,7 @@ import '../services/player/stream_resolver_service.dart';
 import 'player_screen.dart';
 import 'provider_search_screen.dart';
 import '../services/firebase_service.dart';
+import '../services/watch_history_service.dart';
 import '../widgets/player/download_server_sheet.dart';
 
 class MovieDetailScreen extends StatefulWidget {
@@ -31,10 +33,15 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   bool _isLoadingEpisodes = false;
   late bool _isHindiAudio;
   bool _isOverviewExpanded = false;
+  WatchEntry? _resumeEntry;
+  late final VoidCallback _historyListener;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      AdsService.instance.maybeShowRewardedInterstitial();
+    });
     _currentMovie = widget.movie;
     // Bollywood (hi), Money Heist (71446), Hindi Dubbed catalog items, and South Indian
     // titles (ta/te/kn/ml like Jailer, Pushpa, Salaar, KGF) default to Hindi Dubbed.
@@ -44,7 +51,61 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       id: widget.movie.id.toString(),
       category: widget.movie.mediaType,
     );
-    _fetchDetails();
+    _historyListener = () {
+      if (mounted) _loadResumeEntry();
+    };
+    WatchHistoryService().revision.addListener(_historyListener);
+    _loadResumeEntry();
+    _fetchDetails().then((_) {
+      if (mounted) _loadResumeEntry();
+    });
+  }
+
+  @override
+  void dispose() {
+    WatchHistoryService().revision.removeListener(_historyListener);
+    super.dispose();
+  }
+
+  /// Latest unfinished watch entry for this title (TV: most recent
+  /// episode), shown as the Resume button. Local history only.
+  Future<void> _loadResumeEntry() async {
+    final entry =
+        await WatchHistoryService().getLatestForTitle(_currentMovie.id);
+    if (!mounted) return;
+    final usable = entry != null &&
+        entry.mediaType == _currentMovie.mediaType &&
+        !entry.isFinished &&
+        entry.positionSeconds >= 10;
+    setState(() => _resumeEntry = usable ? entry : null);
+  }
+
+  String _formatPosition(double seconds) {
+    final total = seconds.round();
+    final h = total ~/ 3600;
+    final m = (total % 3600) ~/ 60;
+    final sec = total % 60;
+    final mm = h > 0 ? m.toString().padLeft(2, '0') : '$m';
+    final ss = sec.toString().padLeft(2, '0');
+    return h > 0 ? '$h:$mm:$ss' : '$mm:$ss';
+  }
+
+  Future<void> _startOver() async {
+    final entry = _resumeEntry;
+    if (entry != null) {
+      await WatchHistoryService().remove(entry.key);
+      // Also clear any older S1 E1 position so Start Over truly starts
+      // from the beginning instead of resuming episode 1 mid-way.
+      if (_currentMovie.mediaType == 'tv') {
+        await WatchHistoryService().remove(
+          WatchHistoryService.entryKey(_currentMovie.id,
+              season: 1, episode: 1),
+        );
+      }
+    }
+    if (!mounted) return;
+    setState(() => _resumeEntry = null);
+    _launchPlayer(season: 1, episode: 1);
   }
 
   Future<void> _fetchDetails() async {
@@ -174,7 +235,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     );
 
     if (mounted) {
-      Navigator.push(
+      await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => PlayerScreen(
@@ -188,6 +249,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
           ),
         ),
       );
+      if (mounted) _loadResumeEntry();
     }
   }
 
@@ -224,11 +286,116 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     );
   }
 
+  bool get _isGameOfThrones => _currentMovie.id == 1399;
+
+  /// Game of Thrones Hindi: straight to the HDHub4u season list
+  /// (Season 1-8 Hindi full episodes in one place).
+  void _openHindiProviders() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ProviderSearchScreen(
+          initialQuery: _currentMovie.title,
+          movie: _currentMovie,
+          initialProvider: 'hdhub4u',
+        ),
+      ),
+    );
+  }
+
   /// Downloads one episode as its own offline item
   /// (`movie_<id>_s<season>e<episode>.mp4` in My Downloads). The user picks
   /// the server first: server URLs embed the episode, so the list is
   /// generated for this exact episode. "Auto" keeps the old MovieBox /
   /// providers fallback.
+  /// GOT Hindi Watch server for a season, shown in download sheets so
+  /// the Hindi server is visible there too (tap opens the Hindi list;
+  /// direct stream download happens inside the player).
+  StreamServer _gotHindiServer(int season) {
+    final s = season.clamp(1, 8).toString().padLeft(2, '0');
+    return StreamServer(
+      id: 9002,
+      name: '🇮🇳 Hindi — HDHub4u Watch (Season $season Full)',
+      quality: 'Hindi',
+      url: 'https://hdplay4u.tv/series/tt0944947/s-$s',
+    );
+  }
+
+  /// One-tap Hindi download from the detail screen: opens the Hindi
+  /// Watch server in the player, which auto-downloads the live Hindi
+  /// stream (video + audio) as soon as playback starts.
+  void _downloadHindiEpisode(int season, int episode, String title) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlayerScreen(
+          movie: _currentMovie,
+          servers: [
+            _gotHindiServer(season),
+            ...ApiService.generateServers(
+              _currentMovie.id,
+              isTv: true,
+              season: season,
+              episode: episode,
+              imdbId: _currentMovie.imdbId,
+            ),
+          ],
+          episodeTitle: title,
+          seasonNumber: season,
+          episodeNumber: episode,
+          initialHindiAudio: true,
+          autoDownloadOnPlay: true,
+          allEpisodes: _episodes.isEmpty ? null : List.from(_episodes),
+        ),
+      ),
+    );
+  }
+
+  /// HD Hindi (Play4u) server for one episode, when an IMDb id is known.
+  StreamServer? _hdHindiEpisodeServer(int season, int episode) {
+    final imdb = _currentMovie.imdbId;
+    if (imdb == null || imdb.isEmpty) return null;
+    final s = season.toString().padLeft(2, '0');
+    final e = episode.toString().padLeft(2, '0');
+    return StreamServer(
+      id: 9003,
+      name: '🇮🇳 HD Hindi',
+      quality: '1080p HD',
+      url: 'https://play4u.org/series/$imdb/s-$s/ep-$e',
+    );
+  }
+
+  /// One-tap HD Hindi download for any series: opens the Play4u server
+  /// in the player, which auto-downloads the live Hindi stream.
+  void _downloadHdHindiEpisode(int season, int episode, String title) {
+    final hindi = _hdHindiEpisodeServer(season, episode);
+    if (hindi == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlayerScreen(
+          movie: _currentMovie,
+          servers: [
+            hindi,
+            ...ApiService.generateServers(
+              _currentMovie.id,
+              isTv: true,
+              season: season,
+              episode: episode,
+              imdbId: _currentMovie.imdbId,
+            ),
+          ],
+          episodeTitle: title,
+          seasonNumber: season,
+          episodeNumber: episode,
+          initialHindiAudio: true,
+          autoDownloadOnPlay: true,
+          allEpisodes: _episodes.isEmpty ? null : List.from(_episodes),
+        ),
+      ),
+    );
+  }
+
   Future<void> _downloadEpisode(Episode episode) async {
     final servers = ApiService.generateServers(
       _currentMovie.id,
@@ -237,12 +404,29 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       episode: episode.episodeNumber,
       isHindiAudio: _isHindiAudio,
       originalLanguage: _currentMovie.originalLanguage,
+      imdbId: _currentMovie.imdbId,
     );
     if (!mounted) return;
     await showDownloadServerSheet(
       context: context,
       servers: servers,
       currentServerIndex: -1,
+      extraRowTitle:
+          _isGameOfThrones ? '🇮🇳 Hindi — All Seasons Full Episodes' : null,
+      extraRowSubtitle:
+          'HDHub4u se Season 1-8 Hindi download / watch, ek hi jagah',
+      onExtraRowTap: _isGameOfThrones ? _openHindiProviders : null,
+      onWatchOnlyTap: _isGameOfThrones
+          ? () => _downloadHindiEpisode(
+                episode.seasonNumber,
+                episode.episodeNumber,
+                'S${episode.seasonNumber} E${episode.episodeNumber} Hindi: ${episode.name}',
+              )
+          : () => _downloadHdHindiEpisode(
+                episode.seasonNumber,
+                episode.episodeNumber,
+                'S${episode.seasonNumber} E${episode.episodeNumber} Hindi: ${episode.name}',
+              ),
       onSelectServer: (server, index) async {
         if (!mounted) return;
         final messenger = ScaffoldMessenger.of(context);
@@ -324,12 +508,29 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
       episode: firstEp.episodeNumber,
       isHindiAudio: _isHindiAudio,
       originalLanguage: _currentMovie.originalLanguage,
+      imdbId: _currentMovie.imdbId,
     );
     if (!mounted) return;
     await showDownloadServerSheet(
       context: context,
       servers: servers,
       currentServerIndex: -1,
+      extraRowTitle:
+          _isGameOfThrones ? '🇮🇳 Hindi — All Seasons Full Episodes' : null,
+      extraRowSubtitle:
+          'HDHub4u se Season 1-8 Hindi download / watch, ek hi jagah',
+      onExtraRowTap: _isGameOfThrones ? _openHindiProviders : null,
+      onWatchOnlyTap: _isGameOfThrones
+          ? () => _downloadHindiEpisode(
+                _selectedSeasonNumber,
+                1,
+                'S$_selectedSeasonNumber E1 Hindi',
+              )
+          : () => _downloadHdHindiEpisode(
+                _selectedSeasonNumber,
+                1,
+                'S$_selectedSeasonNumber E1 Hindi',
+              ),
       onSelectServer: (server, index) async {
         if (!mounted) return;
         final messenger = ScaffoldMessenger.of(context);
@@ -716,7 +917,11 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                           child: ElevatedButton.icon(
                             icon: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 24),
                             label: Text(
-                              isTv ? 'WATCH S1 E1' : 'WATCH NOW',
+                              _resumeEntry != null
+                                  ? (isTv
+                                      ? 'RESUME ${_resumeEntry!.episodeLabel} • ${_formatPosition(_resumeEntry!.positionSeconds)}'
+                                      : 'RESUME • ${_formatPosition(_resumeEntry!.positionSeconds)}')
+                                  : (isTv ? 'WATCH S1 E1' : 'WATCH NOW'),
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontWeight: FontWeight.bold,
@@ -727,13 +932,24 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                             style: ElevatedButton.styleFrom(
                               backgroundColor: const Color(0xFFE50914),
                               foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              padding: const EdgeInsets.symmetric(vertical: 15),
                               shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
+                                borderRadius: BorderRadius.circular(14),
                               ),
                               elevation: 4,
                             ),
-                            onPressed: () => _launchPlayer(season: 1, episode: 1),
+                            onPressed: () {
+                              final entry = _resumeEntry;
+                              if (entry != null) {
+                                _launchPlayer(
+                                  season: entry.season ?? 1,
+                                  episode: entry.episode ?? 1,
+                                  episodeTitle: entry.episodeTitle,
+                                );
+                              } else {
+                                _launchPlayer(season: 1, episode: 1);
+                              }
+                            },
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -768,12 +984,24 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                                     width: 1.2,
                                   ),
                                   backgroundColor: const Color(0xFF131720),
-                                  padding: const EdgeInsets.symmetric(vertical: 14),
+                                  padding: const EdgeInsets.symmetric(vertical: 15),
                                   shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
+                                    borderRadius: BorderRadius.circular(14),
                                   ),
                                 ),
                                 onPressed: () async {
+                                  if (_isGameOfThrones && !isDownloaded) {
+                                    // Same sheet as episode downloads:
+                                    // Hindi row on top, then servers.
+                                    await _downloadEpisode(Episode(
+                                      id: 0,
+                                      name: 'Winter Is Coming',
+                                      overview: '',
+                                      episodeNumber: 1,
+                                      seasonNumber: 1,
+                                    ));
+                                    return;
+                                  }
                                   if (isDownloaded) {
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
@@ -797,6 +1025,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                                     );
                                   } else {
                                     final messenger = ScaffoldMessenger.of(context);
+                                    // Capture the Navigator now: by the time
+                                    // the SnackBar action is tapped, this
+                                    // screen's context may be deactivated
+                                    // (user navigated away), and
+                                    // Navigator.of(context) would throw.
+                                    final navigator = Navigator.of(context);
                                     messenger.showSnackBar(
                                       SnackBar(
                                         behavior: SnackBarBehavior.floating,
@@ -860,8 +1094,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                                                 label: 'Providers',
                                                 textColor: const Color(0xFF00E676),
                                                 onPressed: () {
-                                                  Navigator.push(
-                                                    context,
+                                                  navigator.push(
                                                     MaterialPageRoute(
                                                       builder: (_) => ProviderSearchScreen(
                                                         initialQuery: _currentMovie.title,
@@ -882,6 +1115,27 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                         ),
                       ],
                     ),
+                    if (_resumeEntry != null) ...[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: TextButton.icon(
+                          icon: const Icon(Icons.replay_rounded,
+                              color: Color(0xFF9EA3AE), size: 18),
+                          label: Text(
+                            isTv
+                                ? 'Start Over from S1 E1'
+                                : 'Start Over from Beginning',
+                            style: const TextStyle(
+                              color: Color(0xFF9EA3AE),
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                            ),
+                          ),
+                          onPressed: _startOver,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
 
                     // Providers entry point — dual-audio listings (MLSBD / HDHub4u).
@@ -895,8 +1149,14 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                           color: Color(0xFF00E676),
                           size: 20,
                         ),
-                        label: const Text(
-                          'Providers — Dual Audio Downloads',
+                        label: Text(
+                          // Game of Thrones (1399): Hindi streaming via
+                          // NetMirror is only a 10-minute video preview
+                          // (verified 2026-12-18), so Hindi full episodes
+                          // come from Providers dual-audio season packs.
+                          _currentMovie.id == 1399
+                              ? '🇮🇳 Hindi — All Seasons Full Episodes'
+                              : 'Providers — Dual Audio Downloads',
                           style: TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w600,
@@ -914,15 +1174,17 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                             borderRadius: BorderRadius.circular(12),
                           ),
                         ),
-                        onPressed: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => ProviderSearchScreen(
-                              initialQuery: _currentMovie.title,
-                              movie: _currentMovie,
-                            ),
-                          ),
-                        ),
+                        onPressed: _isGameOfThrones
+                            ? _openHindiProviders
+                            : () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => ProviderSearchScreen(
+                                      initialQuery: _currentMovie.title,
+                                      movie: _currentMovie,
+                                    ),
+                                  ),
+                                ),
                       ),
                     ),
                     const SizedBox(height: 22),

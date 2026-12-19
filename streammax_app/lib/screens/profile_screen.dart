@@ -1,7 +1,11 @@
+import 'legal_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import '../services/settings_service.dart';
 import '../services/update_service.dart';
+import '../services/watch_history_service.dart';
+import 'movie_detail_screen.dart';
 
 class ProfileTab extends StatelessWidget {
   const ProfileTab({super.key});
@@ -388,18 +392,55 @@ class ProfileTab extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Center(
-            child: CircleAvatar(
-              radius: 40,
-              backgroundColor: Color(0xFFE50914),
-              child: Icon(Icons.person, size: 48, color: Colors.white),
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Center(
-            child: Text(
-              'Guest User (Guest Mode Active)',
-              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+          ValueListenableBuilder<String>(
+            valueListenable: settings.profileNameNotifier,
+            builder: (context, name, _) =>
+                ValueListenableBuilder<int>(
+              valueListenable: settings.profileColorNotifier,
+              builder: (context, color, __) => Column(
+                children: [
+                  GestureDetector(
+                    onTap: () => _showEditProfileDialog(context),
+                    child: Stack(
+                      children: [
+                        CircleAvatar(
+                          radius: 40,
+                          backgroundColor: Color(color),
+                          child: name.trim().isEmpty
+                              ? const Icon(Icons.person,
+                                  size: 48, color: Colors.white)
+                              : Text(
+                                  name.trim()[0].toUpperCase(),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 36,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                        ),
+                        const Positioned(
+                          right: 0,
+                          bottom: 0,
+                          child: CircleAvatar(
+                            radius: 13,
+                            backgroundColor: Color(0xFF131720),
+                            child: Icon(Icons.edit_rounded,
+                                size: 14, color: Colors.white),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    name.trim().isEmpty ? 'Tap to set your name' : name,
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 4),
@@ -410,6 +451,7 @@ class ProfileTab extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 28),
+          _buildWatchHistorySection(context),
           _buildSettingTile(
             Icons.system_update_rounded,
             'Check for Updates',
@@ -471,20 +513,313 @@ class ProfileTab extends StatelessWidget {
             ),
           ),
           _buildSettingTile(
+            Icons.privacy_tip_rounded,
+            'Privacy Policy',
+            'How your data is used',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const LegalScreen(
+                  title: 'Privacy Policy',
+                  body: LegalScreen.privacyPolicy,
+                ),
+              ),
+            ),
+          ),
+          _buildSettingTile(
+            Icons.description_rounded,
+            'Terms & Conditions',
+            'Rules for using StreamMax',
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const LegalScreen(
+                  title: 'Terms & Conditions',
+                  body: LegalScreen.terms,
+                ),
+              ),
+            ),
+          ),
+          _buildSettingTile(
             Icons.info_outline_rounded,
-            'About StreamMax',
+            'About Us',
             'v${UpdateService.currentVersion} (Official Pro Edition)',
-            onTap: () {
-              showAboutDialog(
-                context: context,
-                applicationName: 'StreamMax',
-                applicationVersion: 'v${UpdateService.currentVersion}',
-                applicationLegalese: 'StreamMax Media Player',
-              );
-            },
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const LegalScreen(
+                  title: 'About Us',
+                  body: LegalScreen.aboutUs,
+                ),
+              ),
+            ),
           ),
         ],
       ),
+    );
+  }
+
+
+
+  Future<void> _showEditProfileDialog(BuildContext context) async {
+    final settings = SettingsService();
+    final nameCtrl = TextEditingController(text: settings.profileName);
+    var selectedColor = settings.profileColor;
+    const colors = [
+      0xFFE50914, 0xFF7B1FA2, 0xFF1976D2, 0xFF00897B,
+      0xFFF57C00, 0xFFC2185B, 0xFF455A64, 0xFF6D4C41,
+    ];
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF131720),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('Your Profile',
+              style: TextStyle(color: Colors.white, fontSize: 17)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                maxLength: 30,
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  labelText: 'Your name',
+                  labelStyle: const TextStyle(color: Colors.white60),
+                  filled: true,
+                  fillColor: const Color(0xFF0A0C10),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10)),
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text('Avatar color',
+                  style: TextStyle(color: Colors.white60, fontSize: 12)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: colors
+                    .map((c) => GestureDetector(
+                          onTap: () =>
+                              setDialogState(() => selectedColor = c),
+                          child: CircleAvatar(
+                            radius: 18,
+                            backgroundColor: Color(c),
+                            child: selectedColor == c
+                                ? const Icon(Icons.check_rounded,
+                                    color: Colors.white, size: 18)
+                                : null,
+                          ),
+                        ))
+                    .toList(),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child:
+                  const Text('Cancel', style: TextStyle(color: Colors.grey)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFE50914)),
+              onPressed: () async {
+                await settings.setProfile(nameCtrl.text, selectedColor);
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child:
+                  const Text('Save', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Watch History (local resume entries) ────────────────────────────
+  Widget _buildWatchHistorySection(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: WatchHistoryService().revision,
+      builder: (context, _, __) {
+        return FutureBuilder<List<WatchEntry>>(
+          future: WatchHistoryService().getAll(),
+          builder: (context, snapshot) {
+            final entries = snapshot.data ?? const <WatchEntry>[];
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Watch History',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    if (entries.isNotEmpty)
+                      TextButton(
+                        onPressed: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const WatchHistoryScreen(),
+                          ),
+                        ),
+                        child: const Text(
+                          'See more',
+                          style: TextStyle(
+                              color: Color(0xFFE50914), fontSize: 12.5),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (entries.isEmpty)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 16),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF131720),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFF202634)),
+                    ),
+                    child: const Text(
+                      'Nothing watched yet. Movies and episodes you '
+                      'start will appear here so you can resume them.',
+                      style: TextStyle(
+                          color: Color(0xFF9EA3AE), fontSize: 12.5),
+                    ),
+                  )
+                else
+                  ...entries.take(3).map((entry) => Dismissible(
+                        key: ValueKey('history_${entry.key}'),
+                        direction: DismissDirection.endToStart,
+                        background: Container(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.only(right: 18),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFE50914),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: const Icon(Icons.delete_rounded,
+                              color: Colors.white),
+                        ),
+                        onDismissed: (_) =>
+                            WatchHistoryService().remove(entry.key),
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF131720),
+                            borderRadius: BorderRadius.circular(14),
+                            border:
+                                Border.all(color: const Color(0xFF202634)),
+                          ),
+                          child: ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 6),
+                            leading: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: entry.posterUrl != null &&
+                                      entry.posterUrl!.isNotEmpty
+                                  ? CachedNetworkImage(
+                                      imageUrl: entry.posterUrl!,
+                                      width: 42,
+                                      height: 60,
+                                      fit: BoxFit.cover,
+                                      errorWidget: (_, __, ___) =>
+                                          Container(
+                                        width: 42,
+                                        height: 60,
+                                        color: const Color(0xFF1A1F2C),
+                                        child: const Icon(
+                                            Icons.movie_rounded,
+                                            color: Colors.white24),
+                                      ),
+                                    )
+                                  : Container(
+                                      width: 42,
+                                      height: 60,
+                                      color: const Color(0xFF1A1F2C),
+                                      child: const Icon(
+                                          Icons.movie_rounded,
+                                          color: Colors.white24),
+                                    ),
+                            ),
+                            title: Text(
+                              entry.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            subtitle: Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Column(
+                                crossAxisAlignment:
+                                    CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    [
+                                      if (entry.episodeLabel.isNotEmpty)
+                                        entry.episodeLabel,
+                                      '${(entry.progress * 100).round()}% watched',
+                                    ].join(' • '),
+                                    style: const TextStyle(
+                                        color: Color(0xFF9EA3AE),
+                                        fontSize: 11.5),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  ClipRRect(
+                                    borderRadius:
+                                        BorderRadius.circular(4),
+                                    child: LinearProgressIndicator(
+                                      value: entry.progress,
+                                      minHeight: 4,
+                                      backgroundColor: Colors.white12,
+                                      valueColor:
+                                          const AlwaysStoppedAnimation<
+                                                  Color>(
+                                              Color(0xFFE50914)),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.close_rounded,
+                                  color: Color(0xFF7E8695), size: 20),
+                              onPressed: () => WatchHistoryService()
+                                  .remove(entry.key),
+                            ),
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => MovieDetailScreen(
+                                    movie: entry.toMovie()),
+                              ),
+                            ),
+                          ),
+                        ),
+                      )),
+                const SizedBox(height: 8),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 
@@ -499,7 +834,7 @@ class ProfileTab extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 12),
       decoration: BoxDecoration(
         color: const Color(0xFF131720),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: const Color(0xFF202634)),
       ),
       child: ListTile(
@@ -508,6 +843,213 @@ class ProfileTab extends StatelessWidget {
         title: Text(title, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
         subtitle: Text(subtitle, style: const TextStyle(color: Color(0xFF9EA3AE), fontSize: 12)),
         trailing: const Icon(Icons.chevron_right, color: Color(0xFF7E8695)),
+      ),
+    );
+  }
+}
+
+/// Full watch-history screen: every entry, clear-all, per-item remove.
+/// The profile tab only previews the latest few and links here.
+class WatchHistoryScreen extends StatelessWidget {
+  const WatchHistoryScreen({super.key});
+
+  Future<void> _confirmClear(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF131720),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Clear watch history?',
+            style: TextStyle(color: Colors.white, fontSize: 17)),
+        content: const Text(
+          'All resume entries will be removed. This cannot be undone.',
+          style: TextStyle(color: Color(0xFF9EA3AE), fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFE50914)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Clear all',
+                style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await WatchHistoryService().clearAll();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0A0C10),
+      appBar: AppBar(
+        title: const Text('Watch History',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        backgroundColor: const Color(0xFF0A0C10),
+        actions: [
+          ValueListenableBuilder<int>(
+            valueListenable: WatchHistoryService().revision,
+            builder: (context, _, __) =>
+                FutureBuilder<List<WatchEntry>>(
+              future: WatchHistoryService().getAll(),
+              builder: (context, snapshot) {
+                final has = (snapshot.data ?? const []).isNotEmpty;
+                return TextButton(
+                  onPressed: has ? () => _confirmClear(context) : null,
+                  child: Text(
+                    'Clear all',
+                    style: TextStyle(
+                      color: has
+                          ? const Color(0xFFE50914)
+                          : Colors.white24,
+                      fontSize: 13,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+      body: ValueListenableBuilder<int>(
+        valueListenable: WatchHistoryService().revision,
+        builder: (context, _, __) => FutureBuilder<List<WatchEntry>>(
+          future: WatchHistoryService().getAll(),
+          builder: (context, snapshot) {
+            final entries = snapshot.data ?? const <WatchEntry>[];
+            if (entries.isEmpty) {
+              return const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(32),
+                  child: Text(
+                    'Nothing watched yet. Movies and episodes you '
+                    'start will appear here so you can resume them.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Color(0xFF9EA3AE), fontSize: 13),
+                  ),
+                ),
+              );
+            }
+            return ListView.builder(
+              padding: const EdgeInsets.all(16),
+              itemCount: entries.length,
+              itemBuilder: (context, i) {
+                final entry = entries[i];
+                return Dismissible(
+                  key: ValueKey('history_full_${entry.key}'),
+                  direction: DismissDirection.endToStart,
+                  background: Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    alignment: Alignment.centerRight,
+                    padding: const EdgeInsets.only(right: 18),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE50914),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Icon(Icons.delete_rounded,
+                        color: Colors.white),
+                  ),
+                  onDismissed: (_) =>
+                      WatchHistoryService().remove(entry.key),
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF131720),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFF202634)),
+                    ),
+                    child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: entry.posterUrl != null &&
+                                entry.posterUrl!.isNotEmpty
+                            ? CachedNetworkImage(
+                                imageUrl: entry.posterUrl!,
+                                width: 42,
+                                height: 60,
+                                fit: BoxFit.cover,
+                                errorWidget: (_, __, ___) => Container(
+                                  width: 42,
+                                  height: 60,
+                                  color: const Color(0xFF1A1F2C),
+                                  child: const Icon(Icons.movie_rounded,
+                                      color: Colors.white24),
+                                ),
+                              )
+                            : Container(
+                                width: 42,
+                                height: 60,
+                                color: const Color(0xFF1A1F2C),
+                                child: const Icon(Icons.movie_rounded,
+                                    color: Colors.white24),
+                              ),
+                      ),
+                      title: Text(
+                        entry.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              [
+                                if (entry.episodeLabel.isNotEmpty)
+                                  entry.episodeLabel,
+                                '${(entry.progress * 100).round()}% watched',
+                              ].join(' • '),
+                              style: const TextStyle(
+                                  color: Color(0xFF9EA3AE), fontSize: 11.5),
+                            ),
+                            const SizedBox(height: 6),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: LinearProgressIndicator(
+                                value: entry.progress,
+                                minHeight: 4,
+                                backgroundColor: Colors.white12,
+                                valueColor:
+                                    const AlwaysStoppedAnimation<Color>(
+                                        Color(0xFFE50914)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.close_rounded,
+                            color: Color(0xFF7E8695), size: 20),
+                        onPressed: () =>
+                            WatchHistoryService().remove(entry.key),
+                      ),
+                      onTap: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              MovieDetailScreen(movie: entry.toMovie()),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }

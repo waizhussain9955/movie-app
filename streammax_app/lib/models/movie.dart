@@ -17,6 +17,7 @@ class Movie {
   // played with the Hindi dubbed audio track. Do NOT confuse with isHindi,
   // which only means Hindi-original (Bollywood).
   final bool isHindiDubbed;
+  final String? imdbId;
 
   Movie({
     required this.id,
@@ -33,6 +34,7 @@ class Movie {
     this.releaseDate,
     this.originalLanguage = 'en',
     this.isHindiDubbed = false,
+    this.imdbId,
   });
 
   Movie copyWith({
@@ -50,6 +52,7 @@ class Movie {
     String? releaseDate,
     String? originalLanguage,
     bool? isHindiDubbed,
+    String? imdbId,
   }) {
     return Movie(
       id: id ?? this.id,
@@ -66,6 +69,7 @@ class Movie {
       releaseDate: releaseDate ?? this.releaseDate,
       originalLanguage: originalLanguage ?? this.originalLanguage,
       isHindiDubbed: isHindiDubbed ?? this.isHindiDubbed,
+      imdbId: imdbId ?? this.imdbId,
     );
   }
 

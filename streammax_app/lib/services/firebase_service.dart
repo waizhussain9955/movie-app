@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:firebase_analytics/firebase_analytics.dart';
@@ -178,9 +179,20 @@ class FirebaseService {
       await _messaging?.subscribeToTopic('updates');
       await _messaging?.subscribeToTopic('new_movies');
 
-      // Handle notifications when the app is in foreground
+      // Handle notifications when the app is in foreground.
+      // FCM does not show a tray notification while the app is open,
+      // so post one natively through MainActivity.
       FirebaseMessaging.onMessage.listen((RemoteMessage message) {
         debugPrint('[FCM] Foreground notification received: ${message.notification?.title}');
+        final title = message.notification?.title ??
+            message.data['title'] as String? ??
+            'StreamMax';
+        final body = message.notification?.body ??
+            message.data['body'] as String? ??
+            '';
+        const MethodChannel('com.waiz.streammax/push')
+            .invokeMethod('show', {'title': title, 'body': body})
+            .catchError((_) => null);
       });
 
       // Handle user tapping on notification to open app
@@ -192,6 +204,10 @@ class FirebaseService {
       // ignore: deprecated_member_use
       _fcmToken = await _messaging?.getToken();
       debugPrint('[FCM] Registered Device Token: $_fcmToken');
+      _messaging?.onTokenRefresh.listen((token) {
+        _fcmToken = token;
+        debugPrint('[FCM] Token refreshed');
+      });
     } catch (e) {
       debugPrint('[FCM] Messaging setup notice: $e');
     }

@@ -42,7 +42,7 @@ void showServerSelectionSheet({
                     const Icon(Icons.dns_rounded, color: Color(0xFFE50914), size: 22),
                     const SizedBox(width: 10),
                     const Text(
-                      'Choose Streaming Mirror',
+                      'Choose Server',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 17,
@@ -144,7 +144,7 @@ void showServerSelectionSheet({
                               SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  'Switch mirrors anytime if one server is unavailable or slow for this movie.',
+                                  'Switch server anytime if one is unavailable or slow for this title.',
                                   style: TextStyle(
                                     color: Color(0xFF9EA3AE),
                                     fontSize: 11.5,

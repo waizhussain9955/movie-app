@@ -57,10 +57,12 @@ class AdBlockerService {
     'mlsbd.co',
     'savelinks.me',
     'hdhubinfo.com',
+    'hdhub4v.cc',
     'hubcdn.club',
     'hubcdn.fit',
     'hubcdn.ink',
     'hubcdn.pro',
+    'hubcdn.wiki',
     'hubdrive.blog',
     'hubdrive.me',
     'hblinks.lol',
@@ -71,6 +73,8 @@ class AdBlockerService {
     'hubcloud.club',
     'hubcloud.lol',
     '4khdhub.one',
+    'hdplay4u.tv',
+    'play4u.org',
     'playdrive.vip',
     'hdstream4u.com',
     'inventoryidea.com',
@@ -92,6 +96,13 @@ class AdBlockerService {
 
   static const List<String> _blockedHostKeywords = [
     'adsterra',
+    'ad-maven',
+    'admaven',
+    'unlockr',
+    'doubleclick',
+    'googlesyndication',
+    'googletagmanager',
+    'googleadservices',
     'popads',
     'monetag',
     'propellerads',
@@ -222,6 +233,112 @@ class AdBlockerService {
         window.alert = function() {};
         window.confirm = function() { return false; };
         window.prompt = function() { return null; };
+
+        // Push-notification style ad cards ("Trending now", "A special
+        // offer for you"...) are injected into the page DOM by an outside
+        // ad script (seen on hdplay4u.tv, 2026-12-18). They are not
+        // navigations, so remove the cards themselves and stub the
+        // notification / service-worker APIs they rely on.
+        try {
+          if (window.Notification) {
+            window.Notification.requestPermission = function() {
+              return Promise.resolve('denied');
+            };
+          }
+        } catch(e) {}
+        try {
+          if (navigator.serviceWorker) {
+            navigator.serviceWorker.register = function() {
+              return Promise.reject(new Error('blocked'));
+            };
+          }
+        } catch(e) {}
+
+        var adPhrases = [
+          'trending now',
+          'a special offer for you',
+          'see what everyone is checking',
+          "tap to see today's best deal",
+          'tap to see todays best deal'
+        ];
+        var adHostMarks = [
+          'adsterra', 'ad-maven', 'admaven', 'unlockr', 'doubleclick',
+          'googlesyndication', 'googletagmanager', 'monetag',
+          'propellerads', 'popads', 'exoclick', 'hilltopads', 'clickadu'
+        ];
+        var cleanupAds = function() {
+          try {
+            var nodes = document.querySelectorAll('div, section, aside');
+            for (var i = 0; i < nodes.length; i++) {
+              var el = nodes[i];
+              if (!el.parentElement) continue;
+              if (el.querySelector && el.querySelector('video')) continue;
+              // textContent, not innerText: this scan runs on a timer
+              // during playback and innerText forces layout each pass.
+              var txt = (el.textContent || '').toLowerCase();
+              if (txt.length === 0 || txt.length > 320) continue;
+              var hit = false;
+              for (var j = 0; j < adPhrases.length; j++) {
+                if (txt.indexOf(adPhrases[j]) !== -1) { hit = true; break; }
+              }
+              if (!hit) continue;
+              // Remove the outermost small wrapper (the card), never a
+              // container that also holds the player.
+              var card = el;
+              for (var up = 0; up < 4; up++) {
+                var parent = card.parentElement;
+                if (!parent || parent === document.body) break;
+                if (parent.querySelector && parent.querySelector('video')) break;
+                var ptxt = (parent.textContent || '');
+                if (ptxt.length > 420) break;
+                card = parent;
+              }
+              if (card.parentElement) card.parentElement.removeChild(card);
+            }
+            var frames = document.querySelectorAll('iframe');
+            for (var f = 0; f < frames.length; f++) {
+              var src = (frames[f].getAttribute('src') || '').toLowerCase();
+              for (var k = 0; k < adHostMarks.length; k++) {
+                if (src.indexOf(adHostMarks[k]) !== -1) {
+                  if (frames[f].parentElement) {
+                    frames[f].parentElement.removeChild(frames[f]);
+                  }
+                  break;
+                }
+              }
+            }
+          } catch(e) {}
+        };
+        cleanupAds();
+        // This script is injected on page-started AND page-finished, so
+        // register the timer/observer once per document; otherwise each
+        // injection stacks another full-page scan during playback. The
+        // observer also coalesces bursts (including the removals
+        // cleanupAds itself makes) into one scheduled pass.
+        if (!window.__smAdCleanup) {
+          window.__smAdCleanup = true;
+          setInterval(cleanupAds, 2000);
+          try {
+            var adScheduled = false;
+            var adObserver = new MutationObserver(function() {
+              if (adScheduled) return;
+              adScheduled = true;
+              setTimeout(function() {
+                adScheduled = false;
+                cleanupAds();
+              }, 120);
+            });
+            var startObserving = function() {
+              if (document.body) {
+                adObserver.observe(document.body,
+                    { childList: true, subtree: true });
+              } else {
+                setTimeout(startObserving, 300);
+              }
+            };
+            startObserving();
+          } catch(e) {}
+        }
 
         document.addEventListener('click', function(e) {
           var target = e.target;

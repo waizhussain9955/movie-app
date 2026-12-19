@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// Left-side swipe for movie-only display brightness & right-side swipe for mobile media volume,
-/// plus center HUD overlays.
+/// Center HUD overlays for volume/brightness. No swipe gestures:
+/// they interfered with seeking (volume/brightness changed mid-scrub).
 class PlayerGestureLayer extends StatelessWidget {
   final double volumeLevel;
   final double movieBrightness;
@@ -22,37 +22,12 @@ class PlayerGestureLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final halfWidth = MediaQuery.sizeOf(context).width * 0.45;
+    // Swipe gestures removed (2026-12-19): vertical swipes kept firing
+    // while seeking, changing volume/brightness mid-scrub. Brightness
+    // now simply follows the phone's own brightness; volume and
+    // brightness remain adjustable from the Volume & Brightness sheet.
     return Stack(
       children: [
-        // Left swipe -> Movie screen brightness
-        Positioned.fill(
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: SizedBox(
-              width: halfWidth,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onVerticalDragUpdate: (details) =>
-                    onBrightnessDelta(-details.delta.dy / 200.0),
-              ),
-            ),
-          ),
-        ),
-        // Right swipe -> Real mobile media volume
-        Positioned.fill(
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: SizedBox(
-              width: halfWidth,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onVerticalDragUpdate: (details) =>
-                    onVolumeDelta(-details.delta.dy / 200.0),
-              ),
-            ),
-          ),
-        ),
         if (showVolumeHud)
           Center(
             child: _HudPill(

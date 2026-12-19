@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/movie.dart';
 import '../services/api_service.dart';
 import '../services/firebase_service.dart';
@@ -20,7 +21,49 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _isSearching = false;
   bool _isHindiFilter = false;
   String _selectedCategory = 'All'; // 'All', 'In Hindi', 'Movies', 'TV Series'
+  String _sortBy = 'Relevance'; // 'Relevance', 'Top Rated', 'Newest', 'A-Z'
   Timer? _debounceTimer;
+
+  // ── Search history (saved on device, most recent first) ──────────
+  static const _historyKey = 'search_history';
+  List<String> _history = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHistory();
+  }
+
+  Future<void> _loadHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() => _history = prefs.getStringList(_historyKey) ?? []);
+  }
+
+  Future<void> _saveToHistory(String query) async {
+    final q = query.trim();
+    if (q.length < 2) return;
+    final prefs = await SharedPreferences.getInstance();
+    final list = List<String>.from(_history)
+      ..removeWhere((e) => e.toLowerCase() == q.toLowerCase());
+    list.insert(0, q);
+    if (list.length > 15) list.removeRange(15, list.length);
+    await prefs.setStringList(_historyKey, list);
+    if (mounted) setState(() => _history = list);
+  }
+
+  Future<void> _removeFromHistory(String query) async {
+    final prefs = await SharedPreferences.getInstance();
+    final list = List<String>.from(_history)..remove(query);
+    await prefs.setStringList(_historyKey, list);
+    if (mounted) setState(() => _history = list);
+  }
+
+  Future<void> _clearHistory() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_historyKey);
+    if (mounted) setState(() => _history = []);
+  }
 
   final List<String> _quickSearches = [
     'Money Heist in Hindi',
@@ -40,7 +83,7 @@ class _SearchScreenState extends State<SearchScreen> {
     });
   }
 
-  void _executeSearch(String query) async {
+  void _executeSearch(String query, {bool saveHistory = false}) async {
     final raw = query.trim();
     if (raw.isEmpty) {
       setState(() {
@@ -49,6 +92,7 @@ class _SearchScreenState extends State<SearchScreen> {
       });
       return;
     }
+    if (saveHistory) _saveToHistory(raw);
     FirebaseService().logSearch(raw);
 
     // 1. SMART QUERY CLEANER FOR "IN HINDI" / "DUBBED"
@@ -98,27 +142,41 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _triggerQuickSearch(String term) {
     _controller.text = term;
-    _executeSearch(term);
+    _executeSearch(term, saveHistory: true);
   }
 
   void _selectCategory(String cat) {
+    // Filtering is local and instant — no need to re-run the search.
+    // Only the Hindi chip changes how the query is interpreted, and
+    // even that applies on the next search.
     setState(() {
       _selectedCategory = cat;
       _isHindiFilter = (cat == 'In Hindi');
     });
-    if (_controller.text.isNotEmpty) {
-      _executeSearch(_controller.text);
-    }
   }
 
   List<Movie> _getFilteredResults() {
+    var list = _results;
     if (_selectedCategory == 'Movies') {
-      return _results.where((m) => m.mediaType == 'movie').toList();
+      list = list.where((m) => m.mediaType == 'movie').toList();
+    } else if (_selectedCategory == 'TV Series') {
+      list = list.where((m) => m.mediaType == 'tv').toList();
+    } else {
+      list = List<Movie>.from(list);
     }
-    if (_selectedCategory == 'TV Series') {
-      return _results.where((m) => m.mediaType == 'tv').toList();
+    switch (_sortBy) {
+      case 'Top Rated':
+        list.sort((a, b) => b.rating.compareTo(a.rating));
+        break;
+      case 'Newest':
+        list.sort((a, b) => b.year.compareTo(a.year));
+        break;
+      case 'A-Z':
+        list.sort((a, b) =>
+            a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+        break;
     }
-    return _results;
+    return list;
   }
 
   @override
@@ -171,7 +229,7 @@ class _SearchScreenState extends State<SearchScreen> {
               setState(() {});
               _onQueryChanged(val);
             },
-            onSubmitted: _executeSearch,
+            onSubmitted: (val) => _executeSearch(val, saveHistory: true),
           ),
         ),
       ),
@@ -189,17 +247,76 @@ class _SearchScreenState extends State<SearchScreen> {
               physics: const BouncingScrollPhysics(),
               child: Row(
                 children: [
-                  _buildFilterChip('All', Icons.apps_rounded),
+                  _buildFilterChip('All', Icons.apps_rounded,
+                      count: _results.length),
                   const SizedBox(width: 8),
                   _buildFilterChip('In Hindi', Icons.translate_rounded, isHindiTag: true),
                   const SizedBox(width: 8),
-                  _buildFilterChip('Movies', Icons.movie_outlined),
+                  _buildFilterChip('Movies', Icons.movie_outlined,
+                      count: _results.where((m) => m.mediaType == 'movie').length),
                   const SizedBox(width: 8),
-                  _buildFilterChip('TV Series', Icons.tv_rounded),
+                  _buildFilterChip('TV Series', Icons.tv_rounded,
+                      count: _results.where((m) => m.mediaType == 'tv').length),
                 ],
               ),
             ),
           ),
+
+          // Sort row + result count (only when there are results)
+          if (_results.isNotEmpty && !_isSearching)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Row(
+                children: [
+                  Text(
+                    '${displayResults.length} results',
+                    style: const TextStyle(
+                        color: Color(0xFF9EA3AE),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600),
+                  ),
+                  const Spacer(),
+                  const Icon(Icons.sort_rounded,
+                      color: Color(0xFF7E8695), size: 14),
+                  const SizedBox(width: 4),
+                  ...['Relevance', 'Top Rated', 'Newest', 'A-Z'].map((s) {
+                    final selected = _sortBy == s;
+                    return Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: GestureDetector(
+                        onTap: () => setState(() => _sortBy = s),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: selected
+                                ? const Color(0xFFE50914)
+                                : const Color(0xFF131720),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                                color: selected
+                                    ? const Color(0xFFE50914)
+                                    : const Color(0xFF202634)),
+                          ),
+                          child: Text(
+                            s,
+                            style: TextStyle(
+                              color: selected
+                                  ? Colors.white
+                                  : const Color(0xFF9EA3AE),
+                              fontSize: 10.5,
+                              fontWeight: selected
+                                  ? FontWeight.bold
+                                  : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
 
           // Quick Search Suggestions
           Container(
@@ -244,7 +361,9 @@ class _SearchScreenState extends State<SearchScreen> {
             child: _isSearching
                 ? const Center(child: CircularProgressIndicator(color: Color(0xFFE50914), strokeWidth: 3))
                 : displayResults.isEmpty
-                    ? Center(
+                    ? (_controller.text.isEmpty && _history.isNotEmpty)
+                        ? _buildHistory()
+                        : Center(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -284,6 +403,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
                           return GestureDetector(
                             onTap: () {
+                              _saveToHistory(_controller.text);
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
@@ -462,7 +582,73 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _buildFilterChip(String label, IconData icon, {bool isHindiTag = false}) {
+  Widget _buildHistory() {
+    return ListView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.history_rounded,
+                color: Color(0xFFE50914), size: 16),
+            const SizedBox(width: 6),
+            const Text(
+              'Recent Searches',
+              style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold),
+            ),
+            const Spacer(),
+            GestureDetector(
+              onTap: _clearHistory,
+              child: const Text(
+                'Clear all',
+                style: TextStyle(
+                    color: Color(0xFFE50914),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ..._history.map((term) => Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFF131720),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF202634)),
+              ),
+              child: ListTile(
+                dense: true,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+                leading: const Icon(Icons.history_rounded,
+                    color: Color(0xFF7E8695), size: 18),
+                title: Text(
+                  term,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: Color(0xFFC5CAD4),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500),
+                ),
+                trailing: IconButton(
+                  icon: const Icon(Icons.close_rounded,
+                      color: Color(0xFF7E8695), size: 16),
+                  onPressed: () => _removeFromHistory(term),
+                ),
+                onTap: () => _triggerQuickSearch(term),
+              ),
+            )),
+      ],
+    );
+  }
+
+  Widget _buildFilterChip(String label, IconData icon,
+      {bool isHindiTag = false, int? count}) {
     final isSelected = _selectedCategory == label;
     return GestureDetector(
       onTap: () => _selectCategory(label),
@@ -491,7 +677,11 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
             const SizedBox(width: 5),
             Text(
-              isHindiTag ? '🇮🇳 In Hindi' : label,
+              isHindiTag
+                  ? '🇮🇳 In Hindi'
+                  : (count != null && _results.isNotEmpty
+                      ? '$label ($count)'
+                      : label),
               style: TextStyle(
                 color: isSelected ? Colors.white : const Color(0xFF9EA3AE),
                 fontSize: 11.5,

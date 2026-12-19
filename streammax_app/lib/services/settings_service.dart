@@ -16,6 +16,8 @@ class SettingsService {
   static const String _kPinHashKey = 'sm_parental_pin_hash';
   static const String _kPinSaltKey = 'sm_parental_pin_salt';
   static const String _kParentalEnabledKey = 'sm_parental_enabled';
+  static const String _kProfileNameKey = 'sm_profile_name';
+  static const String _kProfileColorKey = 'sm_profile_color';
 
   static const MethodChannel _networkChannel =
       MethodChannel('com.waiz.streammax/network');
@@ -27,6 +29,9 @@ class SettingsService {
   final ValueNotifier<String> defaultQualityNotifier = ValueNotifier('1080p');
   final ValueNotifier<bool> wifiOnlyNotifier = ValueNotifier(false);
   final ValueNotifier<bool> parentalEnabledNotifier = ValueNotifier(false);
+  final ValueNotifier<String> profileNameNotifier = ValueNotifier('');
+  final ValueNotifier<int> profileColorNotifier =
+      ValueNotifier(0xFFE50914);
 
   String get defaultQuality => defaultQualityNotifier.value;
   bool get wifiOnlyDownload => wifiOnlyNotifier.value;
@@ -48,6 +53,9 @@ class SettingsService {
           (prefs.getBool(_kParentalEnabledKey) ?? false) &&
               pinHash != null &&
               pinHash.isNotEmpty;
+      profileNameNotifier.value = prefs.getString(_kProfileNameKey) ?? '';
+      profileColorNotifier.value =
+          prefs.getInt(_kProfileColorKey) ?? 0xFFE50914;
       _initialized = true;
     } catch (e) {
       debugPrint('[SettingsService] Init error: $e');
@@ -257,5 +265,23 @@ class SettingsService {
       out.add(word & 0xff);
     }
     return out;
+  }
+}
+
+extension SettingsServiceProfile on SettingsService {
+  String get profileName => profileNameNotifier.value;
+  int get profileColor => profileColorNotifier.value;
+
+  Future<void> setProfile(String name, int color) async {
+    profileNameNotifier.value = name.trim();
+    profileColorNotifier.value = color;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          SettingsService._kProfileNameKey, name.trim());
+      await prefs.setInt(SettingsService._kProfileColorKey, color);
+    } catch (e) {
+      debugPrint('[SettingsService] Profile save error: $e');
+    }
   }
 }

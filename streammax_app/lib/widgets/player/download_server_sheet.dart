@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../models/movie.dart';
+import '../../services/ads_service.dart';
 
 /// Bottom sheet for choosing which server a download comes from.
 ///
@@ -16,6 +17,19 @@ Future<void> showDownloadServerSheet({
   required List<StreamServer> servers,
   int currentServerIndex = -1,
   required void Function(StreamServer? server, int index) onSelectServer,
+  String? extraRowTitle,
+  String? extraRowSubtitle,
+  VoidCallback? onExtraRowTap,
+
+  /// In the player, tapping the playing Watch-only server downloads the
+  /// live stream being watched (captured HLS), instead of diverting to
+  /// the Hindi list. Outside the player there is no live stream to
+  /// capture, so the tap opens the Hindi list instead.
+  bool watchOnlyDownloadsDirectly = false,
+
+  /// Outside the player: tapping the Watch-only server runs this
+  /// (detail screen opens the Hindi player and auto-downloads).
+  VoidCallback? onWatchOnlyTap,
 }) {
   return showModalBottomSheet(
     context: context,
@@ -83,16 +97,40 @@ Future<void> showDownloadServerSheet({
                         isPlaying: false,
                         onTap: () {
                           Navigator.pop(ctx);
-                          onSelectServer(null, -1);
+                          AdsService.instance.showRewardedThen(
+                              () => onSelectServer(null, -1));
                         },
                       ),
+                      if (extraRowTitle != null && onExtraRowTap != null)
+                        _DownloadServerRow(
+                          title: extraRowTitle,
+                          subtitle: extraRowSubtitle ?? '',
+                          icon: Icons.translate_rounded,
+                          iconColor: const Color(0xFF00E676),
+                          isPlaying: false,
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            onExtraRowTap();
+                          },
+                        ),
                       ...servers.asMap().entries.map((entry) {
                         final idx = entry.key;
                         final s = entry.value;
                         final isPlaying = idx == currentServerIndex;
+                        final isWatchOnly =
+                            s.url.toLowerCase().contains('hdplay4u.tv') ||
+                            s.url.toLowerCase().contains('play4u.org');
                         return _DownloadServerRow(
                           title: s.name,
-                          subtitle: 'Quality: ${s.quality}',
+                          subtitle: isWatchOnly
+                              ? (watchOnlyDownloadsDirectly
+                                  ? 'Tap karo — yehi Hindi episode direct download hoga (video + audio)'
+                                  : (onWatchOnlyTap != null
+                                      ? 'Tap karo — Hindi episode direct download hoga (video + audio)'
+                                      : (onExtraRowTap != null
+                                          ? 'Hindi Watch server — tap karne par Hindi seasons ki list khulegi'
+                                          : 'Sirf streaming hai — is server se download nahi hoga, Auto ya dusra server chuno')))
+                              : 'Quality: ${s.quality}',
                           icon: Icons.dns_rounded,
                           iconColor: isPlaying
                               ? const Color(0xFFE50914)
@@ -100,7 +138,22 @@ Future<void> showDownloadServerSheet({
                           isPlaying: isPlaying,
                           onTap: () {
                             Navigator.pop(ctx);
-                            onSelectServer(s, idx);
+                            // Watch-only provider pages have no direct
+                            // file; send the user to the Hindi download
+                            // list instead of a dead-end error.
+                            if (isWatchOnly &&
+                                !watchOnlyDownloadsDirectly &&
+                                onWatchOnlyTap != null) {
+                              AdsService.instance
+                                  .showRewardedThen(onWatchOnlyTap!);
+                            } else if (isWatchOnly &&
+                                !watchOnlyDownloadsDirectly &&
+                                onExtraRowTap != null) {
+                              onExtraRowTap();
+                            } else {
+                              AdsService.instance.showRewardedThen(
+                                  () => onSelectServer(s, idx));
+                            }
                           },
                         );
                       }),

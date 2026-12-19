@@ -1,5 +1,8 @@
 # 🎬 Movie Streaming App — Reverse Engineering & Spec-Driven Development
 
+
+> **Note:** This is the **testing-app** copy used for development and testing. The original repository is `movie-app`, which is kept untouched.
+
 > **Project Goal:** Reverse engineer MovieBox & NetMirror → Document every detail → Build our own streaming app using Spec-Driven Development
 
 ---

@@ -68,3 +68,9 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Google Cast (Chromecast / Android TV) sender SDK.
+    implementation("com.google.android.gms:play-services-cast-framework:22.1.0")
+    implementation("androidx.mediarouter:mediarouter:1.7.0")
+}

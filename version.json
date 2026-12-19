@@ -1,15 +1,15 @@
 {
-  "version_code": 7,
-  "version_name": "1.0.6",
+  "version_code": 8,
+  "version_name": "1.0.7",
   "apk_url": "https://github.com/waizhussain9955/movie-app/releases/latest/download/StreamMax.apk",
-  "title": "StreamMax Update v1.0.6 🚀",
+  "title": "StreamMax Update v1.0.7 🚀",
   "changelog": [
-    "Episode & season downloads for series, with per-episode download buttons",
-    "Download from any server — server picker, player Download button & HLS support",
-    "Jo Bachay Hain Sang Samait Lo plays via MovieBox, and all 5 Pirates of the Caribbean movies now in Hindi dubbed",
-    "6 Korean series in Hindi dubbed — My Demon, Queen of Tears, Crash Landing on You, Alchemy of Souls, Goblin, Vincenzo",
-    "NetMirror alias for Pirates Part 5 (Salazar's Revenge) with Hindi audio auto-select",
-    "Avengers in Hindi dubbed — Endgame via MovieBox, The Avengers, Age of Ultron & Infinity War via NetMirror"
+    "Game of Thrones all seasons in Hindi — watch, download and offline playback",
+    "New HD Hindi server for Hindi dubbed movies and series",
+    "Editable profile name and avatar, improved Watch History",
+    "Volume stays ON on every server; screen stays on while watching",
+    "Privacy Policy, Terms & Conditions and About Us pages added",
+    "Notification icon and stability improvements"
   ],
   "force_update": false,
   "file_size_mb": 53.2

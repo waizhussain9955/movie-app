@@ -17,7 +17,7 @@ const _red = Color(0xFFF00012);
 const _bg = Color(0xFF050505);
 
 void logTv(String name, [Map<String, Object>? params]) {
-  FirebaseAnalytics.instance.logEvent(name: name, parameters: params).catchError((_) {});
+  try { FirebaseAnalytics.instance.logEvent(name: name, parameters: params).catchError((_) {}); } catch (_) {}
 }
 
 Future<void> main() async {
@@ -118,22 +118,27 @@ class _HomeScreenState extends State<HomeScreen> {
   late final Future<List<(String, List<TitleItem>)>> _rows = _load();
   final _pageController = PageController();
   Timer? _sliderTimer;
+  Timer? _clockTimer;
   int _sliderIndex = 0;
+  int _heroCount = 5;
+  final _sidebarFocus = FocusNode();
   String _selected = 'Home';
   @override
   void initState() {
     super.initState();
-    _checkUpdate();
-    _namePrompt();
+    _startupDialogs();
+    _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) { if (mounted) setState(() {}); });
     _sliderTimer = Timer.periodic(const Duration(seconds: 6), (_) {
-      if (!_pageController.hasClients) return;
+      if (!_pageController.hasClients || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
       final current = _pageController.page?.round() ?? _sliderIndex;
-      _sliderIndex = (current + 1) % 5;
+      if (_heroCount <= 1) return;
+      _sliderIndex = (current + 1) % _heroCount;
       _pageController.animateToPage(_sliderIndex, duration: const Duration(milliseconds: 600), curve: Curves.easeInOut);
     });
   }
   @override
-  void dispose() { _sliderTimer?.cancel(); _pageController.dispose(); super.dispose(); }
+  void dispose() { _clockTimer?.cancel(); _sliderTimer?.cancel(); _pageController.dispose(); _sidebarFocus.dispose(); super.dispose(); }
+  Future<void> _startupDialogs() async { await _namePrompt(); if (mounted) await _checkUpdate(); }
   Future<void> _namePrompt() async {
     final prefs = await SharedPreferences.getInstance();
     final name = prefs.getString('tv_user_name') ?? '';
@@ -147,7 +152,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => PopScope(canPop: false, child: AlertDialog(
         backgroundColor: const Color(0xFF14161C),
         title: const Text('Welcome to StreamMax TV'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -166,24 +171,25 @@ class _HomeScreenState extends State<HomeScreen> {
             final entered = ctrl.text.trim();
             if (entered.isEmpty) return;
             await prefs.setString('tv_user_name', entered);
-            await FirebaseAnalytics.instance.setUserProperty(name: 'user_name', value: entered);
+            try { await FirebaseAnalytics.instance.setUserProperty(name: 'user_name', value: entered); } catch (_) {}
             logTv('set_name', {'user_name': entered});
             if (ctx.mounted) Navigator.pop(ctx);
           }),
         ],
-      ),
+      )),
     );
   }
   Future<void> _checkUpdate() async {
     try {
       final r = await http.get(Uri.parse(
-        'https://raw.githubusercontent.com/waizhussain9955/testing-app/main/tv_version.json'))
+        'https://raw.githubusercontent.com/waizhussain9955/movie-app/main/tv_version.json'))
         .timeout(const Duration(seconds: 10));
       if (r.statusCode != 200 || !mounted) return;
       final j = json.decode(r.body) as Map<String, dynamic>;
       final code = (j['version_code'] as num?)?.toInt() ?? 1;
-      if (code <= 1) return;
-      showDialog(
+      const currentCode = 1;
+      if (code <= currentCode) return;
+      await showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: const Color(0xFF14161C),
@@ -192,7 +198,7 @@ class _HomeScreenState extends State<HomeScreen> {
           actions: [
             _FocusButton(label: 'Later', filled: false, autofocus: true,
               onPressed: () => Navigator.pop(ctx)),
-            _FocusButton(label: 'Update', onPressed: () => Navigator.pop(ctx)),
+            _FocusButton(label: 'Update', onPressed: () async { Navigator.pop(ctx); final url = (j['apk_url'] ?? '').toString(); if (url.isEmpty) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Update link is missing'))); } else { try { final ok = await const MethodChannel('streammax_tv/remote').invokeMethod<bool>('openUpdate', url); if (ok == true && mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Downloading update. Install will open when done.'))); else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Update could not be opened on this TV'))); } catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Update could not be opened on this TV'))); } } }),
           ],
         ),
       );
@@ -217,7 +223,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
   void _open(String label) {
     logTv('select_section', {'section': label});
-    setState(() => _selected = label);
+    if (['Home','Movies','Series','Cartoon','Korean Drama'].contains(label)) setState(() => _selected = label);
     if (label == 'Favorites') Navigator.push(context, MaterialPageRoute(builder: (_) => const MyListScreen()));
     if (label == 'Settings') Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
     if (label == 'About') Navigator.push(context, MaterialPageRoute(builder: (_) => const AboutScreen()));
@@ -267,7 +273,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Row(children: [
               Container(width: 46, height: 46, padding: const EdgeInsets.all(5),
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
-                child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png')),
+                child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png', errorBuilder: (_, __, ___) => const Center(child: Text('S', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: _red))))),
               const SizedBox(width: 12),
               const Text('STREAMMAX', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, letterSpacing: 2, color: _red)),
               const Spacer(),
@@ -284,7 +290,7 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 14),
             Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               SizedBox(width: 196, child: ListView(children: [
-                for (final n in nav) _NavItem(icon: n.$1, label: n.$2, selected: _selected == n.$2, onPressed: () => _open(n.$2)),
+                for (var i = 0; i < nav.length; i++) _NavItem(icon: nav[i].$1, label: nav[i].$2, selected: _selected == nav[i].$2, focusNode: i == 0 ? _sidebarFocus : null, onPressed: () => _open(nav[i].$2)),
               ])),
               const SizedBox(width: 22),
               Expanded(child: FutureBuilder<List<(String, List<TitleItem>)>>(
@@ -294,6 +300,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   final rows = snap.data ?? [];
                   if (rows.isEmpty) return const Center(child: Text('No internet connection. Check your Wi-Fi and reopen the app.', style: TextStyle(fontSize: 24)));
                   final heroes = rows.first.$2.take(5).toList();
+                  _heroCount = heroes.length;
                   return ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.only(bottom: 36), children: [
                     SizedBox(height: 340, child: PageView.builder(
                       controller: _pageController, itemCount: heroes.length,
@@ -308,6 +315,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               return KeyEventResult.handled;
                             }
                             if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+                              if (_sliderIndex == 0) { _sidebarFocus.requestFocus(); return KeyEventResult.handled; }
                               final n = (_sliderIndex - 1 + heroes.length) % heroes.length;
                               _pageController.animateToPage(n, duration: const Duration(milliseconds: 500), curve: Curves.easeInOut);
                               return KeyEventResult.handled;
@@ -329,7 +337,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               Row(children: [
                                 Container(width: 38, height: 38, padding: const EdgeInsets.all(4),
                                   decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(8)),
-                                  child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png')),
+                                  child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png', errorBuilder: (_, __, ___) => const Center(child: Text('S', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: _red))))),
                                 const SizedBox(width: 10),
                                 const Text('StreamMax', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900)),
                               ]),
@@ -406,8 +414,8 @@ class _IconBtnState extends State<_IconBtn> {
 }
 
 class _NavItem extends StatefulWidget {
-  final IconData icon; final String label; final bool selected; final VoidCallback onPressed;
-  const _NavItem({required this.icon, required this.label, required this.selected, required this.onPressed});
+  final IconData icon; final String label; final bool selected; final VoidCallback onPressed; final FocusNode? focusNode;
+  const _NavItem({required this.icon, required this.label, required this.selected, required this.onPressed, this.focusNode});
   @override State<_NavItem> createState() => _NavItemState();
 }
 class _NavItemState extends State<_NavItem> {
@@ -416,6 +424,7 @@ class _NavItemState extends State<_NavItem> {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
     child: Focus(
+      focusNode: widget.focusNode,
       onFocusChange: (f) => setState(() => _f = f),
       onKeyEvent: (n, e) {
         if (e is KeyDownEvent && (e.logicalKey == LogicalKeyboardKey.select || e.logicalKey == LogicalKeyboardKey.enter)) {
@@ -489,7 +498,7 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 24, 4, 12),
-          child: Row(children: [Text(title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800)), const Spacer(), const Text('See All  ›', style: TextStyle(fontSize: 17, color: Colors.white70))]),
+          child: Row(children: [Text(title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800))]),
         ),
         SizedBox(
           height: MediaQuery.sizeOf(context).width < 1100 ? 150 : 230,
@@ -575,7 +584,8 @@ class _DetailsScreenState extends State<DetailsScreen> {
   String? _imdbId;
   int _season = 1;
   int _episode = 1;
-  int _seasonCount = 1;
+  bool _detailsFailed = false;
+  int _detailsTries = 0;
   int _episodeCount = 1;
   String _genres = '';
   String _runtime = '';
@@ -595,13 +605,14 @@ class _DetailsScreenState extends State<DetailsScreen> {
     try {
       final path = t.isTv ? '/tv/${t.id}?append_to_response=external_ids,credits,similar' : '/movie/${t.id}?append_to_response=credits,similar';
       final r = await http.get(Uri.parse('$_base$path&api_key=$_apiKey')).timeout(const Duration(seconds: 12));
-      if (r.statusCode != 200) return;
+      if (r.statusCode != 200 || !mounted) { if(mounted) setState(()=>_detailsFailed=true); return; }
       final d = json.decode(r.body) as Map<String, dynamic>;
       if (!mounted) return;
       _loadEpisodes();
       setState(() {
-        _imdbId = t.isTv ? ((d['external_ids'] as Map?)?['imdb_id'] as String?) : (d['imdb_id'] as String?);
-        _seasonCount = (d['number_of_seasons'] as int?) ?? 1;
+        final rawImdb = t.isTv ? ((d['external_ids'] as Map?)?['imdb_id'] as String?) : (d['imdb_id'] as String?);
+        _imdbId = (rawImdb == null || rawImdb.trim().isEmpty) ? null : rawImdb.trim();
+        _detailsFailed = _imdbId == null;
         _genres = ((d['genres'] as List?) ?? []).map((g) => g['name']).join('  •  ');
         final rt = d['runtime'] as int?;
         _runtime = rt != null && rt > 0 ? '${rt ~/ 60}h ${rt % 60}m' : '';
@@ -613,19 +624,18 @@ class _DetailsScreenState extends State<DetailsScreen> {
         _seasons = [for (final x in seasons) if (((x['season_number'] as int?) ?? 0) > 0)
           ((x['season_number'] as int), (x['episode_count'] as int?) ?? 1)];
         if (_seasons.isNotEmpty) {
-          _seasonCount = _seasons.length;
           _episodeCount = _seasons.firstWhere((x) => x.$1 == _season, orElse: () => _seasons.first).$2;
         }
       });
     } catch (_) {
-      await Future.delayed(const Duration(seconds: 2));
-      if (mounted && _imdbId == null) _loadDetails();
+      if (_detailsTries++ < 2) { await Future.delayed(const Duration(seconds: 2)); if (mounted) _loadDetails(); }
+      else if (mounted) setState(() => _detailsFailed = true);
     }
   }
 
   Future<void> _loadResume() async {
     final prefs = await SharedPreferences.getInstance();
-    final v = prefs.getString('resume_${widget.item.id}');
+    final v = prefs.getString('resume_${widget.item.isTv ? 'tv' : 'movie'}_${widget.item.id}');
     if (v == null || !mounted) return;
     final parts = v.split(':');
     if (parts.length < 3) return;
@@ -639,9 +649,10 @@ class _DetailsScreenState extends State<DetailsScreen> {
   }
   Future<void> _loadEpisodes() async {
     if (!widget.item.isTv) return;
+    final seasonAtStart = _season;
     try {
       final r = await http.get(Uri.parse('$_base/tv/${widget.item.id}/season/$_season?api_key=$_apiKey')).timeout(const Duration(seconds: 12));
-      if (r.statusCode != 200 || !mounted) return;
+      if (r.statusCode != 200 || !mounted || seasonAtStart != _season) return;
       final d = json.decode(r.body) as Map<String, dynamic>;
       final eps = (d['episodes'] as List?) ?? [];
       setState(() {
@@ -652,14 +663,11 @@ class _DetailsScreenState extends State<DetailsScreen> {
   }
   void _play(int i, {bool resume = false}) {
     final t = widget.item;
-    FirebaseAnalytics.instance.logEvent(name: 'play_title', parameters: {
-      'title': t.name, 'type': t.isTv ? 'series' : 'movie',
-      'season': _season, 'episode': _episode, 'server': _servers[i].$1,
-    }).catchError((_) {});
+    logTv('play_title', {'title': t.name, 'type': t.isTv ? 'series' : 'movie', 'season': resume ? _resumeSeason : _season, 'episode': resume ? _resumeEpisode : _episode, 'server': _servers[i].$1});
     saveHistory('tv_watch_history', t.encode());
     Navigator.push(context, MaterialPageRoute(builder: (_) => PlayerScreen(
       url: _servers[i].$2, title: t.name,
-      resumeKey: 'resume_${t.id}', season: _season, episode: _episode,
+      resumeKey: 'resume_${t.isTv ? 'tv' : 'movie'}_${t.id}', season: resume ? _resumeSeason : _season, episode: resume ? _resumeEpisode : _episode,
       startAt: resume ? _resumeAt : 0)));
   }
 
@@ -675,7 +683,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
     if (_imdbId != null) {
       list.add(('🇮🇳 HD Hindi', t.isTv ? 'https://play4u.org/series/$_imdbId/s-$s/ep-$e' : 'https://play4u.org/$_imdbId'));
     } else {
-      list.add(('🇮🇳 HD Hindi (loading…)', ''));
+      list.add((_detailsFailed ? '🇮🇳 HD Hindi (not available)' : '🇮🇳 HD Hindi (loading…)', ''));
     }
     return list;
   }
@@ -748,7 +756,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
               ],
               Wrap(children: [
                 if (_resumeAt > 30)
-                  _tvButton('▶ Resume S$_resumeSeason E$_resumeEpisode (${_resumeAt ~/ 60}m)', () => _play(0, resume: true), autofocus: true),
+                  _tvButton('▶ Resume S$_resumeSeason E$_resumeEpisode (${_resumeAt ~/ 60}m)', () { setState(() { _season = _resumeSeason; _episode = _resumeEpisode; }); _play(0, resume: true); }, autofocus: true),
                 _tvButton('My List', () async {
                   final added = await toggleMyList(t);
                   if (context.mounted) {
@@ -758,7 +766,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
                   }
                 }),
                 for (var i = 0; i < _servers.length; i++)
-                  _tvButton('▶ ${_servers[i].$1}', _servers[i].$2.isEmpty ? () {} : () => _play(i),
+                  _tvButton('▶ ${_servers[i].$1}', _servers[i].$2.isEmpty ? () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('HD Hindi is not available for this title yet'))) : () => _play(i),
                       autofocus: i == 0 && _resumeAt <= 30),
               ]),
               if (_similar.isNotEmpty) _Row(title: 'Similar', items: _similar),
@@ -828,7 +836,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
           };
           var boost = function(){
             document.querySelectorAll('video').forEach(function(v){
-              v.preload = 'auto'; v.muted = false;
+              v.preload = 'auto'; if (!v.__smUnmuted) { v.__smUnmuted = true; v.muted = false; }
               if (!window.__smSeek && STARTAT > 30 && v.duration && v.duration > STARTAT + 60) {
                 window.__smSeek = true; try { v.currentTime = STARTAT; } catch(e) {}
               }
@@ -836,7 +844,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
               try { if (window.hls && window.hls.levels && !window.__smQ) { var lv = window.hls.levels; var pick = 0; for (var i=0;i<lv.length;i++) { if ((lv[i].height||0) <= 720) pick = i; } window.hls.currentLevel = pick; } } catch(e) {}
             });
           };
-          kill(); boost(); setInterval(function(){ kill(); boost(); }, 1000);
+          kill(); boost(); if (!window.__smTimer) { window.__smTimer = true; setInterval(function(){ kill(); boost(); }, 1000); }
           if (!window.__smLowQ) {
             window.__smLowQ = true;
             setTimeout(function(){
@@ -1009,8 +1017,9 @@ Future<bool> toggleMyList(TitleItem t) async {
   final prefs = await SharedPreferences.getInstance();
   final list = prefs.getStringList('tv_my_list') ?? [];
   final key = '${t.isTv ? 'tv' : 'movie'}:${t.id}:';
-  final exists = list.any((e) => e.startsWith(key) || (TitleItem.decode(e)?.id == t.id));
-  list.removeWhere((e) => e.startsWith(key) || (TitleItem.decode(e)?.id == t.id));
+  bool same(String e) { final d = TitleItem.decode(e); return e.startsWith(key) || (d != null && d.id == t.id && d.isTv == t.isTv); }
+  final exists = list.any(same);
+  list.removeWhere(same);
   if (!exists) list.add(t.encode());
   await prefs.setStringList('tv_my_list', list);
   logTv(exists ? 'favorite_remove' : 'favorite_add', {'title': t.name});
@@ -1033,6 +1042,8 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen> {
   List<TitleItem> _results = [];
   List<String> _history = [];
+  Timer? _debounce;
+  int _searchToken = 0;
   @override void initState() { super.initState(); _loadHistory(); }
   Future<void> _loadHistory() async {
     final prefs = await SharedPreferences.getInstance();
@@ -1050,16 +1061,18 @@ class _SearchScreenState extends State<SearchScreen> {
     await prefs.remove('tv_search_history');
     _loadHistory();
   }
-  Future<void> _search(String q) async {
+  @override void dispose() { _debounce?.cancel(); super.dispose(); }
+  Future<void> _search(String q, {bool record = true}) async {
     if (q.trim().isEmpty) return;
-    saveHistory('tv_search_history', q.trim());
-    logTv('search', {'query': q.trim()});
-    _loadHistory();
+    final token = ++_searchToken;
+    if (record) { await saveHistory('tv_search_history', q.trim()); logTv('search', {'query': q.trim()}); _loadHistory(); }
     try {
       final r = await http.get(Uri.parse('$_base/search/multi?api_key=$_apiKey&query=${Uri.encodeComponent(q)}&include_adult=false'))
           .timeout(const Duration(seconds: 12));
-      if (r.statusCode != 200) return;
+      if (!mounted || token != _searchToken) return;
+      if (r.statusCode != 200) { setState(() => _results = []); return; }
       final results = (json.decode(r.body)['results'] as List?) ?? [];
+      if (!mounted || token != _searchToken) return;
       setState(() => _results = results
           .where((e) => e['media_type'] == 'movie' || e['media_type'] == 'tv')
           .map((e) => TitleItem.fromJson(e as Map<String, dynamic>, e['media_type'] == 'tv'))
@@ -1085,8 +1098,8 @@ class _SearchScreenState extends State<SearchScreen> {
               autofocus: true,
               style: const TextStyle(fontSize: 24),
               decoration: InputDecoration(hintText: 'Search movies and series…', filled: true, fillColor: Colors.white10, prefixIcon: const Icon(Icons.search, color: Colors.white70), border: OutlineInputBorder(borderRadius: BorderRadius.circular(999), borderSide: BorderSide.none), focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(999), borderSide: const BorderSide(color: Colors.white, width: 3))),
-              onSubmitted: _search,
-              onChanged: (v) { if (v.trim().length >= 2) _search(v); },
+              onSubmitted: (v) { _debounce?.cancel(); _search(v); },
+              onChanged: (v) { _debounce?.cancel(); if (v.trim().length < 2) { _searchToken++; setState(() => _results = []); } else _debounce = Timer(const Duration(milliseconds: 600), () => _search(v, record: false)); },
               ),
             ),
             if (_history.isNotEmpty) ...[
@@ -1099,7 +1112,7 @@ class _SearchScreenState extends State<SearchScreen> {
               const SizedBox(height: 12),
               Wrap(spacing: 12, runSpacing: 12, children: [
                 for (final h in _history.take(10)) Row(mainAxisSize: MainAxisSize.min, children: [
-                  _FocusButton(label: h, filled: false, onPressed: () => _search(h)),
+                  _FocusButton(label: h, filled: false, onPressed: () { _debounce?.cancel(); _search(h); }),
                   const SizedBox(width: 6),
                   _FocusButton(label: '✕', filled: false, onPressed: () => _deleteHistory(h)),
                 ]),
@@ -1126,6 +1139,7 @@ class _MyListScreenState extends State<MyListScreen> {
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
     final list = prefs.getStringList('tv_my_list') ?? [];
+    if (!mounted) return;
     setState(() => _items = list.map((e) {
           final decoded = TitleItem.decode(e);
           if (decoded != null) return decoded;
@@ -1162,7 +1176,7 @@ class _MyListScreenState extends State<MyListScreen> {
             const SizedBox(height: 24),
             Expanded(child: _items.isEmpty
                 ? const Text('Your list is empty. Open a movie and add it to Favorites.', style: TextStyle(fontSize: 20, color: Colors.white60))
-                : ListView(children: [for (final t in _items) _PosterRow(item: t)])),
+                : ListView(children: [for (final t in _items) _PosterRow(item: t, onDelete: () async { final prefs = await SharedPreferences.getInstance(); final list = prefs.getStringList('tv_my_list') ?? []; list.removeWhere((e) { final d = TitleItem.decode(e); if (d != null) return d.id == t.id && d.isTv == t.isTv; final parts = e.split(':'); return parts.length > 1 && parts[0] == (t.isTv ? 'tv' : 'movie') && int.tryParse(parts[1]) == t.id; }); await prefs.setStringList('tv_my_list', list); if (mounted) setState(() => _items.remove(t)); })])),
           ]),
         )),
       );
@@ -1195,7 +1209,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               Container(width: 180, height: 180, padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(32)),
-                child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png')),
+                child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png', errorBuilder: (_, __, ___) => const Center(child: Text('S', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: _red))))),
               const SizedBox(height: 24),
               const Text('STREAMMAX', style: TextStyle(fontSize: 52, fontWeight: FontWeight.w900, letterSpacing: 4, color: _red)),
               const SizedBox(height: 8),
@@ -1271,7 +1285,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 final item = TitleItem.decode(_list[i]);
                 if (item == null || item.id == 0) return;
                 final prefs = await SharedPreferences.getInstance();
-                final v = prefs.getString('resume_${item.id}')?.split(':') ?? [];
+                final v = prefs.getString('resume_${item.isTv ? 'tv' : 'movie'}_${item.id}')?.split(':') ?? [];
                 final season = v.isNotEmpty ? int.tryParse(v[0]) ?? 1 : 1;
                 final episode = v.length > 1 ? int.tryParse(v[1]) ?? 1 : 1;
                 final startAt = v.length > 2 ? int.tryParse(v[2]) ?? 0 : 0;
@@ -1280,7 +1294,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     : 'https://vidlink.pro/movie/${item.id}?primaryColor=e50914&autoplay=true';
                 if (context.mounted) {
                   Navigator.push(context, MaterialPageRoute(builder: (_) => PlayerScreen(
-                    url: url, title: item.name, resumeKey: 'resume_${item.id}',
+                    url: url, title: item.name, resumeKey: 'resume_${item.isTv ? 'tv' : 'movie'}_${item.id}',
                     season: season, episode: episode, startAt: startAt)));
                 }
               },
@@ -1299,47 +1313,13 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _nameCtrl = TextEditingController();
+  @override void dispose() { _nameCtrl.dispose(); super.dispose(); }
   @override
   void initState() { super.initState(); _load(); }
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      _nameCtrl.text = prefs.getString('tv_user_name') ?? '';
-    });
+    if (mounted) setState(() { _nameCtrl.text = prefs.getString('tv_user_name') ?? ''; });
   }
-  Future<void> _deleteOne(String key, String value) async {
-    final prefs = await SharedPreferences.getInstance();
-    final list = prefs.getStringList(key) ?? [];
-    list.remove(value);
-    await prefs.setStringList(key, list);
-    _load();
-  }
-  Future<void> _clearAll(String key) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(key);
-    _load();
-  }
-  Widget _historySection(String title, List<String> items, String key) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(children: [
-            Text(title, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
-            const SizedBox(width: 20),
-            if (items.isNotEmpty)
-              _FocusButton(label: '🗑 Clear all', filled: false, onPressed: () => _clearAll(key)),
-          ]),
-          const SizedBox(height: 12),
-          if (items.isEmpty)
-            const Text('Nothing here yet.', style: TextStyle(fontSize: 20, color: Colors.white60)),
-          ...items.take(10).map((e) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Row(children: [
-                  Expanded(child: Text(TitleItem.decode(e)?.name ?? e, style: const TextStyle(fontSize: 20, color: Colors.white70))),
-                  _FocusButton(label: '✕ Delete', filled: false, onPressed: () => _deleteOne(key, e)),
-                ]),
-              )),
-        ],
-      );
   @override
   Widget build(BuildContext context) => Scaffold(
         body: SafeArea(child: Padding(
@@ -1348,7 +1328,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Row(children: [
               Container(width: 64, height: 64, padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
-                child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png')),
+                child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png', errorBuilder: (_, __, ___) => const Center(child: Text('S', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: _red))))),
               const SizedBox(width: 18),
               const Text('Settings', style: TextStyle(fontSize: 40, fontWeight: FontWeight.w800)),
             ]),
@@ -1365,6 +1345,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   return KeyEventResult.ignored;
                 },
                 child: TextField(
+                autofocus: true,
                 controller: _nameCtrl,
                 style: const TextStyle(fontSize: 22),
                 decoration: InputDecoration(hintText: 'Enter your name', filled: true, fillColor: Colors.white10,
@@ -1377,7 +1358,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 final name = _nameCtrl.text.trim();
                 final prefs = await SharedPreferences.getInstance();
                 await prefs.setString('tv_user_name', name);
-                await FirebaseAnalytics.instance.setUserProperty(name: 'user_name', value: name);
+                try { await FirebaseAnalytics.instance.setUserProperty(name: 'user_name', value: name); } catch (_) {}
                 logTv('set_name', {'user_name': name});
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -1398,8 +1379,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
 }
 
-class AboutScreen extends StatelessWidget {
+class AboutScreen extends StatefulWidget {
   const AboutScreen({super.key});
+  @override State<AboutScreen> createState() => _AboutScreenState();
+}
+class _AboutScreenState extends State<AboutScreen> {
+  final _scroll = ScrollController();
+  @override void dispose() { _scroll.dispose(); super.dispose(); }
   Widget _section(String title, String body) => Padding(
     padding: const EdgeInsets.only(bottom: 28),
     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1410,11 +1396,11 @@ class AboutScreen extends StatelessWidget {
   );
   @override
   Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(child: Padding(padding: const EdgeInsets.all(56), child: ListView(children: [
+    body: SafeArea(child: Padding(padding: const EdgeInsets.all(56), child: Focus(autofocus: true, onKeyEvent: (node, event) { if ((event is KeyDownEvent || event is KeyRepeatEvent) && _scroll.hasClients && (event.logicalKey == LogicalKeyboardKey.arrowDown || event.logicalKey == LogicalKeyboardKey.arrowUp)) { final d = event.logicalKey == LogicalKeyboardKey.arrowDown ? 260.0 : -260.0; _scroll.animateTo((_scroll.offset + d).clamp(0.0, _scroll.position.maxScrollExtent), duration: const Duration(milliseconds: 300), curve: Curves.easeOut); return KeyEventResult.handled; } return KeyEventResult.ignored; }, child: ListView(controller: _scroll, children: [
       Row(children: [
         Container(width: 72, height: 72, padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
-          child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png')),
+          child: Image.network('https://raw.githubusercontent.com/waizhussain9955/testing-app/main/streammax_icon_512.png', errorBuilder: (_, __, ___) => const Center(child: Text('S', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: _red))))),
         const SizedBox(width: 18),
         const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('StreamMax TV', style: TextStyle(fontSize: 42, fontWeight: FontWeight.w900)),
@@ -1425,8 +1411,8 @@ class AboutScreen extends StatelessWidget {
       _section('About', 'Watch movies, series and cartoons in HD on StreamMax TV, with Hindi dubbed audio. Use your remote, save favorites, and resume from where you left off.'),
       _section('Features', 'Movies, Series and Cartoon sections. Top rated and trending rows. Search, Favorites and Watch History with posters. Pick a season and episode, then play. Captions, language and quality from the player menu.'),
       _section('Terms & Conditions', 'StreamMax TV is for personal entertainment only. Content shown in the app comes from third-party servers, and StreamMax does not own that content. An internet connection is required, and quality depends on your internet and TV. Misuse of the app is not allowed. Features may change or be removed at any time.'),
-      _section('Privacy Policy', 'Your Favorites, Watch History and resume position are saved only on your TV. We do not collect or sell your personal data. Third-party services are used for search and movie data.'),
+      _section('Privacy Policy', 'Your Favorites, Watch History and resume position are saved only on your TV. We do not sell your personal data. Analytics may collect app usage, device name and the name you enter, to improve the app. Third-party services are used for search and movie data.'),
       _section('Contact', 'If something does not work, reopen the app and check your internet connection. The StreamMax team keeps improving the app for you.'),
-    ]))),
+    ])))),
   );
 }

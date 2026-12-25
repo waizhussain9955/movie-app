@@ -1,5 +1,14 @@
 package com.waiz.streammax.tv
 
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Environment
+import androidx.core.content.FileProvider
+import java.io.File
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -14,6 +23,7 @@ class MainActivity : FlutterActivity() {
     private var menuMode = false
     private var menuX = 0.56f
     private var menuY = 0.92f
+    private var updateDownloading = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -23,7 +33,53 @@ class MainActivity : FlutterActivity() {
                 result.success("${Build.MANUFACTURER} ${Build.MODEL}")
             } else if (call.method == "playerActive") {
                 playerActive = call.arguments as? Boolean ?: false
+                menuMode = false
                 result.success(true)
+            } else if (call.method == "openUpdate") {
+                val url = call.arguments as? String ?: ""
+                var ok = false
+                try {
+                    if (url.startsWith("https://") && !updateDownloading) {
+                        updateDownloading = true
+                        val file = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "StreamMaxTV.apk")
+                        if (file.exists()) file.delete()
+                        val req = DownloadManager.Request(Uri.parse(url))
+                            .setTitle("StreamMax TV update")
+                            .setDescription("Downloading update")
+                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "StreamMaxTV.apk")
+                            .setMimeType("application/vnd.android.package-archive")
+                        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                        var id = -1L
+                        val receiver = object : BroadcastReceiver() {
+                            override fun onReceive(c: Context, i: Intent) {
+                                if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return
+                                try { unregisterReceiver(this) } catch (e: Exception) {}
+                                val q = dm.query(DownloadManager.Query().setFilterById(id))
+                                val success = q != null && q.moveToFirst() && q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
+                                q?.close()
+                                updateDownloading = false
+                                if (!success || !file.exists()) { android.widget.Toast.makeText(this@MainActivity, "Update download failed", android.widget.Toast.LENGTH_LONG).show(); return }
+                                try {
+                                    val uri = FileProvider.getUriForFile(this@MainActivity, packageName + ".fileprovider", file)
+                                    val install = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(uri, "application/vnd.android.package-archive")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    startActivity(install)
+                                } catch (e: Exception) {}
+                            }
+                        }
+                        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), Context.RECEIVER_NOT_EXPORTED)
+                        else registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE))
+                        id = dm.enqueue(req)
+                        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                            try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + packageName))) } catch (e: Exception) {}
+                        }
+                        ok = true
+                    }
+                } catch (e: Exception) { ok = false; updateDownloading = false }
+                result.success(ok)
             } else result.notImplemented()
         }
     }
@@ -81,7 +137,7 @@ class MainActivity : FlutterActivity() {
                 decor.dispatchTouchEvent(MotionEvent.obtain(t, t + 80, MotionEvent.ACTION_UP, x, y, 0))
                 return true
             }
-            if (cmd != null && cmd != "toggle" && cmd != "pause" && cmd != "play") {
+            if (cmd != null && cmd != "toggle") {
                 channel?.invokeMethod(cmd, null)
                 return true
             }

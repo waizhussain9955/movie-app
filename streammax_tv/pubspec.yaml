@@ -1,7 +1,7 @@
 name: streammax_tv
 description: "StreamMax TV - Android TV / Google TV app."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+2
 environment:
   sdk: ^3.10.7
 dependencies:

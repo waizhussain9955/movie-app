@@ -58,7 +58,8 @@ class StreamMaxTvApp extends StatelessWidget {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(16),
               side: const BorderSide(color: _red, width: 2)),
-            insetPadding: const EdgeInsets.only(bottom: 48, left: 420, right: 420),
+            width: 560,
+            insetPadding: const EdgeInsets.only(bottom: 48),
             elevation: 12,
           ),
         ),
@@ -187,7 +188,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (r.statusCode != 200 || !mounted) return;
       final j = json.decode(r.body) as Map<String, dynamic>;
       final code = (j['version_code'] as num?)?.toInt() ?? 1;
-      const currentCode = 1;
+      const currentCode = 2;
       if (code <= currentCode) return;
       await showDialog(
         context: context,
@@ -666,7 +667,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
     logTv('play_title', {'title': t.name, 'type': t.isTv ? 'series' : 'movie', 'season': resume ? _resumeSeason : _season, 'episode': resume ? _resumeEpisode : _episode, 'server': _servers[i].$1});
     saveHistory('tv_watch_history', t.encode());
     Navigator.push(context, MaterialPageRoute(builder: (_) => PlayerScreen(
-      url: _servers[i].$2, title: t.name,
+      url: (resume && _resumeAt > 30 && _servers[i].$2.contains('vidlink.pro')) ? '${_servers[i].$2}&startAt=$_resumeAt' : _servers[i].$2, title: t.name,
       resumeKey: 'resume_${t.isTv ? 'tv' : 'movie'}_${t.id}', season: resume ? _resumeSeason : _season, episode: resume ? _resumeEpisode : _episode,
       startAt: resume ? _resumeAt : 0)));
   }
@@ -756,7 +757,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
               ],
               Wrap(children: [
                 if (_resumeAt > 30)
-                  _tvButton('▶ Resume S$_resumeSeason E$_resumeEpisode (${_resumeAt ~/ 60}m)', () { setState(() { _season = _resumeSeason; _episode = _resumeEpisode; }); _play(0, resume: true); }, autofocus: true),
+                  _tvButton(widget.item.isTv ? '▶ Resume S$_resumeSeason E$_resumeEpisode (${_resumeAt ~/ 60}m)' : '▶ Resume (${_resumeAt ~/ 60}m)', () { setState(() { _season = _resumeSeason; _episode = _resumeEpisode; }); _play(0, resume: true); }, autofocus: true),
                 _tvButton('My List', () async {
                   final added = await toggleMyList(t);
                   if (context.mounted) {
@@ -793,6 +794,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   static const _trusted = [
     'vidlink.pro', 'vidsrc.to', 'vidsrc.buzz', 'vidsrc.net', 'play4u.org', 'hdplay4u.tv',
     'cloudnestra.com', 'prorcp.com', 'jwplayer.com', 'jwplatform.com', 'cdn.jsdelivr.net',
+    'google.com', 'gstatic.com', 'cloudflare.com', 'cloudfront.net', 'akamaized.net',
   ];
   late final WebViewController _controller = WebViewController()
     ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -801,13 +803,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
     ..setNavigationDelegate(NavigationDelegate(
       onNavigationRequest: (req) {
         final host = Uri.tryParse(req.url)?.host ?? '';
-        final ok = _trusted.any((d) => host == d || host.endsWith('.$d'));
+        final ok = _trusted.any((d) => host == d || host.endsWith('.$d')) || host.contains('player') || host.contains('embed') || host.contains('stream') || host.contains('cdn');
         return ok ? NavigationDecision.navigate : NavigationDecision.prevent;
       },
       onPageFinished: (_) => _controller.runJavaScript(r'''
         var STARTAT = STARTATVALUE;
         (function(){
           try { window.open = function(){ return null; }; } catch(e) {}
+          if (!window.__smMsg) { window.__smMsg = true;
+            window.addEventListener('message', function(ev){
+              try { var d = ev.data; var cur = null;
+                if (d && d.data && d.data.currentTime != null) cur = d.data.currentTime;
+                else if (d && d.currentTime != null) cur = d.currentTime;
+                if (cur != null && cur > 10) Resume.postMessage(String(cur));
+              } catch(e) {}
+            });
+          }
           try { Object.defineProperty(window, 'Notification', {value: undefined}); } catch(e) {}
           var kill = function(){
             document.querySelectorAll('iframe').forEach(function(f){
@@ -1077,7 +1088,7 @@ class _SearchScreenState extends State<SearchScreen> {
           .where((e) => e['media_type'] == 'movie' || e['media_type'] == 'tv')
           .map((e) => TitleItem.fromJson(e as Map<String, dynamic>, e['media_type'] == 'tv'))
           .where((t) => t.poster != null).toList());
-    } catch (_) {}
+    } catch (_) { if (mounted && token == _searchToken) setState(() => _results = []); }
   }
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -1162,9 +1173,13 @@ class _MyListScreenState extends State<MyListScreen> {
       } catch (_) {}
     }
     if (changed && mounted) {
-      setState(() {});
       final prefs2 = await SharedPreferences.getInstance();
-      await prefs2.setStringList('tv_my_list', _items.map((e) => e.encode()).toList());
+      final current = prefs2.getStringList('tv_my_list') ?? [];
+      final merged = current.map((e) { final d = TitleItem.decode(e); if (d == null) return e;
+        final fresh = _items.where((x) => x.id == d.id && x.isTv == d.isTv);
+        return fresh.isEmpty ? e : fresh.first.encode(); }).toList();
+      await prefs2.setStringList('tv_my_list', merged);
+      if (mounted) setState(() => _items.removeWhere((x) => !merged.any((e) { final d = TitleItem.decode(e); return d != null && d.id == x.id && d.isTv == x.isTv; })));
     }
   }
   @override
@@ -1176,7 +1191,7 @@ class _MyListScreenState extends State<MyListScreen> {
             const SizedBox(height: 24),
             Expanded(child: _items.isEmpty
                 ? const Text('Your list is empty. Open a movie and add it to Favorites.', style: TextStyle(fontSize: 20, color: Colors.white60))
-                : ListView(children: [for (final t in _items) _PosterRow(item: t, onDelete: () async { final prefs = await SharedPreferences.getInstance(); final list = prefs.getStringList('tv_my_list') ?? []; list.removeWhere((e) { final d = TitleItem.decode(e); if (d != null) return d.id == t.id && d.isTv == t.isTv; final parts = e.split(':'); return parts.length > 1 && parts[0] == (t.isTv ? 'tv' : 'movie') && int.tryParse(parts[1]) == t.id; }); await prefs.setStringList('tv_my_list', list); if (mounted) setState(() => _items.remove(t)); })])),
+                : ListView(children: [for (final t in _items) _PosterRow(item: t, onDelete: () async { final prefs = await SharedPreferences.getInstance(); final list = prefs.getStringList('tv_my_list') ?? []; list.removeWhere((e) { final d = TitleItem.decode(e); if (d != null) return d.id == t.id && d.isTv == t.isTv; final parts = e.split(':'); return parts.length > 1 && parts[0] == (t.isTv ? 'tv' : 'movie') && int.tryParse(parts[1]) == t.id; }); await prefs.setStringList('tv_my_list', list); if (mounted) setState(() => _items.removeWhere((x) => x.id == t.id && x.isTv == t.isTv)); })])),
           ]),
         )),
       );
@@ -1224,8 +1239,8 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
 
 
 class _PosterRow extends StatelessWidget {
-  final TitleItem item; final VoidCallback? onPlay; final VoidCallback? onDelete;
-  const _PosterRow({required this.item, this.onPlay, this.onDelete});
+  final TitleItem item; final VoidCallback? onPlay; final VoidCallback? onDelete; final String? subtitle;
+  const _PosterRow({required this.item, this.onPlay, this.onDelete, this.subtitle});
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(bottom: 16),
@@ -1242,6 +1257,8 @@ class _PosterRow extends StatelessWidget {
         const SizedBox(height: 6),
         Text('${item.year}  ★ ${item.rating.toStringAsFixed(1)}  ${item.isTv ? 'Series' : 'Movie'}',
           style: const TextStyle(fontSize: 18, color: Colors.white60)),
+        if (subtitle != null) ...[const SizedBox(height: 4),
+          Text(subtitle!, style: const TextStyle(fontSize: 18, color: Color(0xFFF00012), fontWeight: FontWeight.w700))],
       ])),
       if (onPlay != null) _FocusButton(label: '▶ Play', onPressed: onPlay!),
       if (onPlay == null)
@@ -1261,10 +1278,16 @@ class HistoryScreen extends StatefulWidget {
 }
 class _HistoryScreenState extends State<HistoryScreen> {
   List<String> _list = [];
+  Map<String, int> _pos = {};
   @override void initState() { super.initState(); _load(); }
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
-    if (mounted) setState(() => _list = prefs.getStringList('tv_watch_history') ?? []);
+    final list = prefs.getStringList('tv_watch_history') ?? [];
+    final pos = <String, int>{};
+    for (final e in list) { final item = TitleItem.decode(e); if (item == null) continue;
+      final v = prefs.getString('resume_${item.isTv ? 'tv' : 'movie'}_${item.id}')?.split(':') ?? [];
+      if (v.length > 2) pos['${item.isTv}:${item.id}'] = int.tryParse(v[2]) ?? 0; }
+    if (mounted) setState(() { _list = list; _pos = pos; });
   }
   Future<void> _save() async {
     final prefs = await SharedPreferences.getInstance();
@@ -1281,6 +1304,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
           for (var i = 0; i < _list.length; i++)
             _PosterRow(
               item: TitleItem.decode(_list[i]) ?? TitleItem.manual(id: 0, name: _list[i], isTv: false),
+              subtitle: () { final it = TitleItem.decode(_list[i]); final sec = it == null ? 0 : (_pos['${it.isTv}:${it.id}'] ?? 0);
+                return sec > 30 ? 'Resume from ${sec ~/ 60}m ${sec % 60}s' : null; }(),
               onPlay: () async {
                 final item = TitleItem.decode(_list[i]);
                 if (item == null || item.id == 0) return;
@@ -1289,9 +1314,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 final season = v.isNotEmpty ? int.tryParse(v[0]) ?? 1 : 1;
                 final episode = v.length > 1 ? int.tryParse(v[1]) ?? 1 : 1;
                 final startAt = v.length > 2 ? int.tryParse(v[2]) ?? 0 : 0;
-                final url = item.isTv
+                final base = item.isTv
                     ? 'https://vidlink.pro/tv/${item.id}/$season/$episode?primaryColor=e50914&autoplay=true'
                     : 'https://vidlink.pro/movie/${item.id}?primaryColor=e50914&autoplay=true';
+                final url = startAt > 30 ? '$base&startAt=$startAt' : base;
                 if (context.mounted) {
                   Navigator.push(context, MaterialPageRoute(builder: (_) => PlayerScreen(
                     url: url, title: item.name, resumeKey: 'resume_${item.isTv ? 'tv' : 'movie'}_${item.id}',
@@ -1372,7 +1398,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Text('Movies and series in HD, with Hindi dubbed audio. Watch on Android TV and Google TV with your remote.',
                 style: TextStyle(fontSize: 20, color: Colors.white70, height: 1.5)),
             const SizedBox(height: 24),
-            const Text('Version  v1.0.0', style: TextStyle(fontSize: 22)),
+            const Text('Version  v1.0.1', style: TextStyle(fontSize: 22)),
             const SizedBox(height: 36),
           ]),
         )),
@@ -1404,7 +1430,7 @@ class _AboutScreenState extends State<AboutScreen> {
         const SizedBox(width: 18),
         const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('StreamMax TV', style: TextStyle(fontSize: 42, fontWeight: FontWeight.w900)),
-          Text('Version 1.0.0', style: TextStyle(fontSize: 20, color: Colors.white60)),
+          Text('Version 1.0.1', style: TextStyle(fontSize: 20, color: Colors.white60)),
         ]),
       ]),
       const SizedBox(height: 36),

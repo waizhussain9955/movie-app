@@ -28,6 +28,22 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "streammax_tv/remote")
+        try {
+            val pid = getSharedPreferences("tv_update", Context.MODE_PRIVATE).getLong("download_id", -1)
+            if (pid > 0) {
+                val dm0 = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val q0 = dm0.query(DownloadManager.Query().setFilterById(pid))
+                val st0 = if (q0 != null && q0.moveToFirst()) q0.getInt(q0.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else -1
+                if (st0 == DownloadManager.STATUS_SUCCESSFUL) {
+                    val f0 = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "StreamMaxTV.apk")
+                    if (f0.exists()) { val uri0 = FileProvider.getUriForFile(this, packageName + ".fileprovider", f0)
+                        startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri0, "application/vnd.android.package-archive"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK) }) }
+                }
+                q0?.close()
+                if (st0 == DownloadManager.STATUS_SUCCESSFUL || st0 == DownloadManager.STATUS_FAILED || st0 == -1)
+                    getSharedPreferences("tv_update", Context.MODE_PRIVATE).edit().remove("download_id").apply()
+            }
+        } catch (e: Exception) {}
         channel?.setMethodCallHandler { call, result ->
             if (call.method == "deviceName") {
                 result.success("${Build.MANUFACTURER} ${Build.MODEL}")
@@ -39,7 +55,7 @@ class MainActivity : FlutterActivity() {
                 val url = call.arguments as? String ?: ""
                 var ok = false
                 try {
-                    if (url.startsWith("https://") && !updateDownloading) {
+                    if ((url.startsWith("https://github.com/") || url.startsWith("https://release-assets.githubusercontent.com/")) && !updateDownloading) {
                         updateDownloading = true
                         val file = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "StreamMaxTV.apk")
                         if (file.exists()) file.delete()
@@ -59,6 +75,7 @@ class MainActivity : FlutterActivity() {
                                 val success = q != null && q.moveToFirst() && q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
                                 q?.close()
                                 updateDownloading = false
+                                getSharedPreferences("tv_update", Context.MODE_PRIVATE).edit().remove("download_id").apply()
                                 if (!success || !file.exists()) { android.widget.Toast.makeText(this@MainActivity, "Update download failed", android.widget.Toast.LENGTH_LONG).show(); return }
                                 try {
                                     val uri = FileProvider.getUriForFile(this@MainActivity, packageName + ".fileprovider", file)
@@ -73,6 +90,7 @@ class MainActivity : FlutterActivity() {
                         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), Context.RECEIVER_NOT_EXPORTED)
                         else registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE))
                         id = dm.enqueue(req)
+                        getSharedPreferences("tv_update", Context.MODE_PRIVATE).edit().putLong("download_id", id).apply()
                         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
                             try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + packageName))) } catch (e: Exception) {}
                         }

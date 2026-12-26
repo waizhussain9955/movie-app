@@ -24,6 +24,73 @@ class MainActivity : FlutterActivity() {
     private var menuX = 0.56f
     private var menuY = 0.92f
     private var updateDownloading = false
+    private var updateDownloadId = -1L
+    private var updateStatus = "idle"
+    private var updateReason = 0
+    private var installLaunchedId = -1L
+    private var installLaunchedAt = 0L
+
+    private fun updateFile(): File =
+        File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "StreamMaxTV.apk")
+
+    // Opens the system install screen for the downloaded APK. Automatic
+    // callers (download receiver + progress poll) are de-duplicated for the
+    // same download so the installer is not launched twice; a user pressing
+    // Update again after cancelling install passes force = true.
+    private fun launchInstall(id: Long, force: Boolean = false): Boolean {
+        return try {
+            val file = updateFile()
+            if (!file.exists()) return false
+            val now = SystemClock.elapsedRealtime()
+            if (!force && id > 0 && id == installLaunchedId && now - installLaunchedAt < 15000) return true
+            val uri = FileProvider.getUriForFile(this, packageName + ".fileprovider", file)
+            startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            installLaunchedId = id
+            installLaunchedAt = now
+            // Persisted so reopening the app (including the first launch
+            // after a successful update) does not relaunch the installer
+            // for a download whose install screen was already shown.
+            getSharedPreferences("tv_update", Context.MODE_PRIVATE).edit().putLong("install_launched_id", id).apply()
+            true
+        } catch (e: Exception) { false }
+    }
+
+    // Real DownloadManager progress for the in-app update dialog.
+    private fun queryUpdate(): Map<String, Any> {
+        var id = updateDownloadId
+        if (id <= 0) id = getSharedPreferences("tv_update", Context.MODE_PRIVATE).getLong("download_id", -1)
+        if (id <= 0) return mapOf("status" to "idle", "downloaded" to 0L, "total" to -1L, "reason" to 0)
+        updateDownloadId = id
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val q = dm.query(DownloadManager.Query().setFilterById(id))
+        if (q == null || !q.moveToFirst()) {
+            q?.close()
+            updateDownloading = false
+            updateStatus = "idle"
+            return mapOf("status" to "idle", "downloaded" to 0L, "total" to -1L, "reason" to 0)
+        }
+        val status = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+        val downloaded = q.getLong(q.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+        val total = q.getLong(q.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+        val reason = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+        q.close()
+        updateReason = reason
+        updateStatus = when (status) {
+            DownloadManager.STATUS_PENDING -> "pending"
+            DownloadManager.STATUS_RUNNING -> "running"
+            DownloadManager.STATUS_PAUSED -> "paused"
+            DownloadManager.STATUS_SUCCESSFUL -> "successful"
+            DownloadManager.STATUS_FAILED -> "failed"
+            else -> "idle"
+        }
+        if (status == DownloadManager.STATUS_SUCCESSFUL || status == DownloadManager.STATUS_FAILED) {
+            updateDownloading = false
+        }
+        return mapOf("status" to updateStatus, "downloaded" to downloaded, "total" to total, "reason" to reason)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -31,17 +98,39 @@ class MainActivity : FlutterActivity() {
         try {
             val pid = getSharedPreferences("tv_update", Context.MODE_PRIVATE).getLong("download_id", -1)
             if (pid > 0) {
+                updateDownloadId = pid
                 val dm0 = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 val q0 = dm0.query(DownloadManager.Query().setFilterById(pid))
                 val st0 = if (q0 != null && q0.moveToFirst()) q0.getInt(q0.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else -1
-                if (st0 == DownloadManager.STATUS_SUCCESSFUL) {
-                    val f0 = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "StreamMaxTV.apk")
-                    if (f0.exists()) { val uri0 = FileProvider.getUriForFile(this, packageName + ".fileprovider", f0)
-                        startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri0, "application/vnd.android.package-archive"); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK) }) }
-                }
                 q0?.close()
-                if (st0 == DownloadManager.STATUS_SUCCESSFUL || st0 == DownloadManager.STATUS_FAILED || st0 == -1)
-                    getSharedPreferences("tv_update", Context.MODE_PRIVATE).edit().remove("download_id").apply()
+                when (st0) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        updateStatus = "successful"
+                        val launched = getSharedPreferences("tv_update", Context.MODE_PRIVATE).getLong("install_launched_id", -1)
+                        if (launched == pid) {
+                            // Install screen was already shown for this download
+                            // (cancelled, or this is the first launch after the
+                            // update installed): do not relaunch the installer.
+                            getSharedPreferences("tv_update", Context.MODE_PRIVATE).edit().remove("download_id").apply()
+                        } else if (updateFile().exists()) {
+                            // Download finished while the app was closed: open install.
+                            launchInstall(pid)
+                        }
+                    }
+                    DownloadManager.STATUS_PENDING,
+                    DownloadManager.STATUS_RUNNING,
+                    DownloadManager.STATUS_PAUSED -> {
+                        // Still downloading in DownloadManager; progress polling
+                        // in the update dialog picks it up from here.
+                        updateDownloading = true
+                        updateStatus = "running"
+                    }
+                    else -> {
+                        updateDownloadId = -1
+                        updateStatus = "idle"
+                        getSharedPreferences("tv_update", Context.MODE_PRIVATE).edit().remove("download_id").apply()
+                    }
+                }
             }
         } catch (e: Exception) {}
         channel?.setMethodCallHandler { call, result ->
@@ -55,9 +144,19 @@ class MainActivity : FlutterActivity() {
                 val url = call.arguments as? String ?: ""
                 var ok = false
                 try {
-                    if ((url.startsWith("https://github.com/") || url.startsWith("https://release-assets.githubusercontent.com/")) && !updateDownloading) {
+                    if (updateDownloading) {
+                        // A download is already running (e.g. app was reopened
+                        // mid-download): the dialog polls its real progress.
+                        ok = true
+                    } else if (updateStatus == "successful" && updateFile().exists()) {
+                        // Already downloaded and install was cancelled: reopen
+                        // the install screen instead of downloading again.
+                        ok = launchInstall(updateDownloadId, force = true)
+                    } else if (url.startsWith("https://github.com/") || url.startsWith("https://release-assets.githubusercontent.com/")) {
                         updateDownloading = true
-                        val file = File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "StreamMaxTV.apk")
+                        updateStatus = "pending"
+                        updateReason = 0
+                        val file = updateFile()
                         if (file.exists()) file.delete()
                         val req = DownloadManager.Request(Uri.parse(url))
                             .setTitle("StreamMax TV update")
@@ -73,31 +172,30 @@ class MainActivity : FlutterActivity() {
                                 try { unregisterReceiver(this) } catch (e: Exception) {}
                                 val q = dm.query(DownloadManager.Query().setFilterById(id))
                                 val success = q != null && q.moveToFirst() && q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
+                                if (q != null && q.moveToFirst()) updateReason = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
                                 q?.close()
                                 updateDownloading = false
-                                getSharedPreferences("tv_update", Context.MODE_PRIVATE).edit().remove("download_id").apply()
+                                updateStatus = if (success) "successful" else "failed"
                                 if (!success || !file.exists()) { android.widget.Toast.makeText(this@MainActivity, "Update download failed", android.widget.Toast.LENGTH_LONG).show(); return }
-                                try {
-                                    val uri = FileProvider.getUriForFile(this@MainActivity, packageName + ".fileprovider", file)
-                                    val install = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(uri, "application/vnd.android.package-archive")
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    startActivity(install)
-                                } catch (e: Exception) {}
+                                launchInstall(id)
                             }
                         }
                         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), Context.RECEIVER_NOT_EXPORTED)
                         else registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE))
                         id = dm.enqueue(req)
+                        updateDownloadId = id
                         getSharedPreferences("tv_update", Context.MODE_PRIVATE).edit().putLong("download_id", id).apply()
                         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
                             try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + packageName))) } catch (e: Exception) {}
                         }
                         ok = true
                     }
-                } catch (e: Exception) { ok = false; updateDownloading = false }
+                } catch (e: Exception) { ok = false; updateDownloading = false; updateStatus = "failed" }
                 result.success(ok)
+            } else if (call.method == "updateProgress") {
+                result.success(queryUpdate())
+            } else if (call.method == "installUpdate") {
+                result.success(launchInstall(updateDownloadId))
             } else result.notImplemented()
         }
     }

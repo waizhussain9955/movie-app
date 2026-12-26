@@ -150,16 +150,23 @@ class _HomeScreenState extends State<HomeScreen> {
     if (prefs.getBool('tv_name_prompt_shown') == true) return;
     await prefs.setBool('tv_name_prompt_shown', true);
     final ctrl = TextEditingController();
+    final textNode = FocusNode();
+    final laterNode = FocusNode();
+    final saveNode = FocusNode();
     await showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => PopScope(canPop: false, child: AlertDialog(
+      builder: (ctx) => _RemoteDialog(
+        nodes: [textNode, laterNode, saveNode],
+        textFieldFirst: true,
+        onBack: () => Navigator.pop(ctx),
+        child: AlertDialog(
         backgroundColor: const Color(0xFF14161C),
         title: const Text('Welcome to StreamMax TV'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
           const Text('Please enter your name to continue.'),
           const SizedBox(height: 16),
-          TextField(controller: ctrl, autofocus: true,
+          TextField(controller: ctrl, focusNode: textNode, autofocus: true,
             style: const TextStyle(fontSize: 22),
             decoration: InputDecoration(hintText: 'Your name', filled: true, fillColor: Colors.white10,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
@@ -167,8 +174,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 borderSide: const BorderSide(color: Colors.white, width: 3)))),
         ]),
         actions: [
-          _FocusButton(label: 'Later', filled: false, onPressed: () => Navigator.pop(ctx)),
-          _FocusButton(label: 'Save', onPressed: () async {
+          _FocusButton(label: 'Later', filled: false, focusNode: laterNode, scrollIntoView: false, onPressed: () => Navigator.pop(ctx)),
+          _FocusButton(label: 'Save', focusNode: saveNode, scrollIntoView: false, onPressed: () async {
             final entered = ctrl.text.trim();
             if (entered.isEmpty) return;
             await prefs.setString('tv_user_name', entered);
@@ -177,7 +184,8 @@ class _HomeScreenState extends State<HomeScreen> {
             if (ctx.mounted) Navigator.pop(ctx);
           }),
         ],
-      )),
+        ),
+      ),
     );
   }
   Future<void> _checkUpdate() async {
@@ -188,19 +196,16 @@ class _HomeScreenState extends State<HomeScreen> {
       if (r.statusCode != 200 || !mounted) return;
       final j = json.decode(r.body) as Map<String, dynamic>;
       final code = (j['version_code'] as num?)?.toInt() ?? 1;
-      const currentCode = 2;
+      const currentCode = 3;
       if (code <= currentCode) return;
       await showDialog(
         context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF14161C),
-          title: Text(j['update_title'] ?? 'New update available'),
-          content: Text('Version ${j['version_name']}\n${j['changelog'] ?? ''}'),
-          actions: [
-            _FocusButton(label: 'Later', filled: false, autofocus: true,
-              onPressed: () => Navigator.pop(ctx)),
-            _FocusButton(label: 'Update', onPressed: () async { Navigator.pop(ctx); final url = (j['apk_url'] ?? '').toString(); if (url.isEmpty) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Update link is missing'))); } else { try { final ok = await const MethodChannel('streammax_tv/remote').invokeMethod<bool>('openUpdate', url); if (ok == true && mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Downloading update. Install will open when done.'))); else if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Update could not be opened on this TV'))); } catch (_) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Update could not be opened on this TV'))); } } }),
-          ],
+        barrierDismissible: false,
+        builder: (ctx) => _UpdateDialog(
+          title: (j['update_title'] ?? 'New update available').toString(),
+          versionName: (j['version_name'] ?? '').toString(),
+          changelog: (j['changelog'] ?? '').toString(),
+          apkUrl: (j['apk_url'] ?? '').toString(),
         ),
       );
     } catch (_) {}
@@ -251,17 +256,24 @@ class _HomeScreenState extends State<HomeScreen> {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
+        final cancelNode = FocusNode();
+        final exitNode = FocusNode();
         final exit = await showDialog<bool>(
           context: context,
-          builder: (ctx) => AlertDialog(
-            backgroundColor: const Color(0xFF14161C),
-            title: const Text('Exit StreamMax TV?'),
-            content: const Text('Do you want to close the app?'),
-            actions: [
-              _FocusButton(label: 'Cancel', filled: false, autofocus: true,
-                onPressed: () => Navigator.pop(ctx, false)),
-              _FocusButton(label: 'Exit', onPressed: () => Navigator.pop(ctx, true)),
-            ],
+          barrierDismissible: false,
+          builder: (ctx) => _RemoteDialog(
+            nodes: [cancelNode, exitNode],
+            onBack: () => Navigator.pop(ctx, false),
+            child: AlertDialog(
+              backgroundColor: const Color(0xFF14161C),
+              title: const Text('Exit StreamMax TV?'),
+              content: const Text('Do you want to close the app?'),
+              actions: [
+                _FocusButton(label: 'Cancel', filled: false, autofocus: true, focusNode: cancelNode, scrollIntoView: false,
+                  onPressed: () => Navigator.pop(ctx, false)),
+                _FocusButton(label: 'Exit', focusNode: exitNode, scrollIntoView: false, onPressed: () => Navigator.pop(ctx, true)),
+              ],
+            ),
           ),
         );
         if (exit == true) SystemNavigator.pop();
@@ -981,7 +993,8 @@ class _FocusButton extends StatefulWidget {
   final VoidCallback onPressed;
   final bool autofocus;
   final bool filled; final bool scrollIntoView;
-  const _FocusButton({required this.label, required this.onPressed, this.autofocus = false, this.filled = true, this.scrollIntoView = true});
+  final FocusNode? focusNode;
+  const _FocusButton({required this.label, required this.onPressed, this.autofocus = false, this.filled = true, this.scrollIntoView = true, this.focusNode});
   @override State<_FocusButton> createState() => _FocusButtonState();
 }
 
@@ -989,6 +1002,7 @@ class _FocusButtonState extends State<_FocusButton> {
   bool _focused = false;
   @override
   Widget build(BuildContext context) => Focus(
+        focusNode: widget.focusNode,
         autofocus: widget.autofocus,
         onFocusChange: (f) {
           setState(() => _focused = f);
@@ -1023,6 +1037,295 @@ class _FocusButtonState extends State<_FocusButton> {
       );
 }
 
+
+
+// Keeps remote/D-pad focus inside a dialog. Arrow keys are consumed here and
+// moved only between the dialog's own focus nodes, so focus can never escape
+// to the slider or content behind the popup. Back runs [onBack] (Later).
+class _RemoteDialog extends StatefulWidget {
+  final Widget child;
+  final List<FocusNode> nodes;
+  final int initialIndex;
+  final VoidCallback? onBack;
+  final bool textFieldFirst;
+  const _RemoteDialog({required this.child, required this.nodes, this.initialIndex = 0, this.onBack, this.textFieldFirst = false});
+  @override State<_RemoteDialog> createState() => _RemoteDialogState();
+}
+
+class _RemoteDialogState extends State<_RemoteDialog> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.nodes.isEmpty) return;
+      widget.nodes[widget.initialIndex.clamp(0, widget.nodes.length - 1)].requestFocus();
+    });
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.goBack || key == LogicalKeyboardKey.escape) {
+      if (event is KeyDownEvent) widget.onBack?.call();
+      return KeyEventResult.handled;
+    }
+    final isArrow = key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown;
+    if (!isArrow && key != LogicalKeyboardKey.tab) return KeyEventResult.ignored;
+    // Consume repeats so a held key cannot traverse out of the dialog, but
+    // only move focus once per physical press.
+    if (event is KeyRepeatEvent) return KeyEventResult.handled;
+    final current = widget.nodes.indexWhere((n) => n.hasFocus);
+    if (widget.textFieldFirst && current == 0 &&
+        (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.arrowRight)) {
+      return KeyEventResult.ignored;
+    }
+    if (current < 0) {
+      widget.nodes[widget.initialIndex.clamp(0, widget.nodes.length - 1)].requestFocus();
+      return KeyEventResult.handled;
+    }
+    final delta = (key == LogicalKeyboardKey.arrowRight || key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.tab) ? 1 : -1;
+    final next = (current + delta) % widget.nodes.length;
+    widget.nodes[next].requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) { if (!didPop) widget.onBack?.call(); },
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: _handleKey,
+          child: widget.child,
+        ),
+      );
+}
+
+// Update popup with trapped focus and real download progress polled from the
+// native DownloadManager (see MainActivity updateProgress). The dialog stays
+// open while downloading; Hide/Back closes it and the download continues in
+// the background, with the install screen opening when it finishes.
+class _UpdateDialog extends StatefulWidget {
+  final String title;
+  final String versionName;
+  final String changelog;
+  final String apkUrl;
+  const _UpdateDialog({required this.title, required this.versionName, required this.changelog, required this.apkUrl});
+  @override State<_UpdateDialog> createState() => _UpdateDialogState();
+}
+
+class _UpdateDialogState extends State<_UpdateDialog> {
+  static const _channel = MethodChannel('streammax_tv/remote');
+  final _nodeA = FocusNode();
+  final _nodeB = FocusNode();
+  String _phase = 'prompt'; // prompt | downloading | opening | failed
+  String _status = '';
+  String _error = '';
+  int _downloaded = 0;
+  int _total = -1;
+  Timer? _timer;
+  bool _installRequested = false;
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _nodeA.dispose();
+    _nodeB.dispose();
+    super.dispose();
+  }
+
+  void _focus(FocusNode node) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) node.requestFocus();
+    });
+  }
+
+  String _mb(int bytes) => (bytes / 1048576).toStringAsFixed(1);
+
+  String _reasonText(int reason) {
+    if (reason >= 400 && reason < 600) return 'Download failed. Server error (HTTP $reason). Please try again.';
+    switch (reason) {
+      case 1006:
+        return 'Download failed. Not enough storage space on this TV.';
+      case 1001:
+      case 1007:
+      case 1009:
+        return 'Download failed. The update file could not be saved on this TV.';
+      case 1004:
+      case 1008:
+        return 'Download failed. Internet connection problem. Please try again.';
+      default:
+        return 'Download failed. Please check your internet connection and try again.';
+    }
+  }
+
+  void _fail(String message) {
+    _timer?.cancel();
+    if (!mounted) return;
+    setState(() { _phase = 'failed'; _error = message; });
+    _focus(_nodeB);
+  }
+
+  Future<void> _startUpdate() async {
+    if (widget.apkUrl.isEmpty) {
+      _fail('Update link is missing.');
+      return;
+    }
+    setState(() {
+      _phase = 'downloading';
+      _status = 'starting';
+      _error = '';
+      _downloaded = 0;
+      _total = -1;
+      _installRequested = false;
+    });
+    _focus(_nodeA);
+    try {
+      final ok = await _channel.invokeMethod<bool>('openUpdate', widget.apkUrl);
+      if (!mounted) return;
+      if (ok != true) {
+        _fail('Update could not be opened on this TV.');
+        return;
+      }
+    } catch (_) {
+      _fail('Update could not be opened on this TV.');
+      return;
+    }
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(milliseconds: 500), (_) => _poll());
+    _poll();
+  }
+
+  Future<void> _poll() async {
+    try {
+      final m = await _channel.invokeMethod<Map<dynamic, dynamic>>('updateProgress');
+      if (m == null || !mounted) return;
+      final status = (m['status'] ?? '').toString();
+      final downloaded = (m['downloaded'] as num?)?.toInt() ?? 0;
+      final total = (m['total'] as num?)?.toInt() ?? -1;
+      final reason = (m['reason'] as num?)?.toInt() ?? 0;
+      if (status == 'successful') {
+        _timer?.cancel();
+        setState(() {
+          _phase = 'opening';
+          _status = status;
+          _total = total;
+          _downloaded = total > 0 ? total : downloaded;
+        });
+        _focus(_nodeA);
+        if (!_installRequested) {
+          _installRequested = true;
+          try {
+            final ok = await _channel.invokeMethod<bool>('installUpdate');
+            if (ok != true && mounted) {
+              _fail('Download complete, but the install screen could not be opened on this TV.');
+            }
+          } catch (_) {
+            if (mounted) _fail('Download complete, but the install screen could not be opened on this TV.');
+          }
+        }
+      } else if (status == 'failed') {
+        _fail(_reasonText(reason));
+      } else if (status == 'idle') {
+        _fail('Download stopped. Please try again.');
+      } else {
+        setState(() {
+          _status = status;
+          _downloaded = downloaded;
+          _total = total;
+        });
+      }
+    } catch (_) {
+      // Transient channel error: keep polling, the next tick retries.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final percent = _total > 0 ? (_downloaded / _total).clamp(0.0, 1.0) : null;
+    final List<FocusNode> nodes;
+    final String title;
+    final Widget content;
+    final List<Widget> actions;
+    if (_phase == 'downloading') {
+      nodes = [_nodeA];
+      title = 'Downloading update';
+      content = Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        LinearProgressIndicator(value: percent, minHeight: 12, color: _red, backgroundColor: Colors.white10),
+        const SizedBox(height: 16),
+        Text(
+          _status == 'paused'
+              ? 'Download paused. Check your internet connection.'
+              : percent != null
+                  ? 'Downloading… ${(percent * 100).round()}%'
+                  : 'Downloading…',
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          _total > 0 ? '${_mb(_downloaded)} MB of ${_mb(_total)} MB' : '${_mb(_downloaded)} MB downloaded',
+          style: const TextStyle(fontSize: 20, color: Colors.white70),
+        ),
+        const SizedBox(height: 12),
+        const Text('Please wait. The install screen will open automatically when the download finishes.',
+            style: TextStyle(fontSize: 18, color: Colors.white60)),
+      ]);
+      actions = [
+        _FocusButton(label: 'Hide', filled: false, focusNode: _nodeA, scrollIntoView: false,
+            onPressed: () => Navigator.pop(context)),
+      ];
+    } else if (_phase == 'opening') {
+      nodes = [_nodeA];
+      title = 'Download complete';
+      content = Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const LinearProgressIndicator(value: 1, minHeight: 12, color: _red, backgroundColor: Colors.white10),
+        const SizedBox(height: 16),
+        Text(
+          _total > 0 ? '${_mb(_downloaded)} MB of ${_mb(_total)} MB' : 'Download finished.',
+          style: const TextStyle(fontSize: 20, color: Colors.white70),
+        ),
+        const SizedBox(height: 8),
+        const Text('Opening install…', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+      ]);
+      actions = [
+        _FocusButton(label: 'Close', filled: false, focusNode: _nodeA, scrollIntoView: false,
+            onPressed: () => Navigator.pop(context)),
+      ];
+    } else if (_phase == 'failed') {
+      nodes = [_nodeA, _nodeB];
+      title = 'Update failed';
+      content = Text(_error, style: const TextStyle(fontSize: 20));
+      actions = [
+        _FocusButton(label: 'Later', filled: false, focusNode: _nodeA, scrollIntoView: false,
+            onPressed: () => Navigator.pop(context)),
+        _FocusButton(label: 'Retry', focusNode: _nodeB, scrollIntoView: false, onPressed: _startUpdate),
+      ];
+    } else {
+      nodes = [_nodeA, _nodeB];
+      title = widget.title;
+      content = Text('Version ${widget.versionName}\n${widget.changelog}',
+          style: const TextStyle(fontSize: 20));
+      actions = [
+        _FocusButton(label: 'Later', filled: false, autofocus: true, focusNode: _nodeA, scrollIntoView: false,
+            onPressed: () => Navigator.pop(context)),
+        _FocusButton(label: 'Update', focusNode: _nodeB, scrollIntoView: false, onPressed: _startUpdate),
+      ];
+    }
+    return _RemoteDialog(
+      nodes: nodes,
+      onBack: () => Navigator.pop(context),
+      child: AlertDialog(
+        backgroundColor: const Color(0xFF14161C),
+        title: Text(title),
+        content: SizedBox(width: 520, child: content),
+        actions: actions,
+      ),
+    );
+  }
+}
 
 Future<bool> toggleMyList(TitleItem t) async {
   final prefs = await SharedPreferences.getInstance();
@@ -1398,7 +1701,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Text('Movies and series in HD, with Hindi dubbed audio. Watch on Android TV and Google TV with your remote.',
                 style: TextStyle(fontSize: 20, color: Colors.white70, height: 1.5)),
             const SizedBox(height: 24),
-            const Text('Version  v1.0.1', style: TextStyle(fontSize: 22)),
+            const Text('Version  v1.0.2', style: TextStyle(fontSize: 22)),
             const SizedBox(height: 36),
           ]),
         )),
@@ -1430,7 +1733,7 @@ class _AboutScreenState extends State<AboutScreen> {
         const SizedBox(width: 18),
         const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('StreamMax TV', style: TextStyle(fontSize: 42, fontWeight: FontWeight.w900)),
-          Text('Version 1.0.1', style: TextStyle(fontSize: 20, color: Colors.white60)),
+          Text('Version 1.0.2', style: TextStyle(fontSize: 20, color: Colors.white60)),
         ]),
       ]),
       const SizedBox(height: 36),

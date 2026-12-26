@@ -75,6 +75,10 @@
   .hero-meta svg{width:15px;height:15px;stroke:#3ddc84}
   .phone{width:min(300px,80vw);margin:0 auto;background:#000;border:1px solid var(--border);border-radius:36px;padding:10px}
   .phone img{width:100%;display:block;border-radius:28px}
+  .slider{overflow:hidden;border-radius:28px}
+  .slider-track{display:flex;transition:transform .65s cubic-bezier(.22,.61,.36,1)}
+  .slider-track img{flex:0 0 100%;width:100%}
+  .shots button{transition:all .3s ease}
   .shots{display:flex;gap:8px;justify-content:center;margin-top:18px;flex-wrap:wrap}
   .shots button{background:var(--surface);border:1px solid var(--border);color:var(--muted);font:inherit;font-size:13.5px;font-weight:500;padding:7px 16px;border-radius:999px;cursor:pointer}
   .shots button.active{background:var(--text);color:#0b0d12;border-color:var(--text)}
@@ -103,8 +107,9 @@
   .step h3{font-size:15.5px;font-weight:700;margin-bottom:6px}
   .step p{color:var(--muted);font-size:14px}
   /* FAQ */
-  .faq{max-width:760px}
-  details{border-bottom:1px solid var(--border);padding:18px 0}
+  .faq{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  @media(max-width:760px){.faq{grid-template-columns:1fr}}
+  details{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px 22px}
   summary{cursor:pointer;font-weight:600;font-size:16px;list-style:none;display:flex;justify-content:space-between;align-items:center}
   summary::-webkit-details-marker{display:none}
   summary::after{content:"+";color:var(--muted);font-size:20px;font-weight:400}
@@ -170,6 +175,7 @@
     <nav class="nav-links">
       <a href="#features">Features</a>
       <a href="#whats-new">What's New</a>
+      <a href="#tv-app">TV App</a>
       <a href="#coming-soon">Coming Soon</a>
       <a href="#install">How to Install</a>
       <a href="guide.html">Help Guide</a>
@@ -183,6 +189,7 @@
     <a href="#features">Features</a>
     <a href="#screenshots">Screenshots</a>
     <a href="#whats-new">What's New</a>
+    <a href="#tv-app">TV App</a>
     <a href="#coming-soon">Coming Soon</a>
     <a href="#install">How to Install</a>
     <a href="guide.html">Help Guide</a>
@@ -210,13 +217,19 @@
       </div>
     </div>
     <div>
-      <div class="phone"><img id="shot" src="screenshots/home.jpg" alt="StreamMax app home screen"></div>
+      <div class="phone"><div class="slider" id="shotSlider"><div class="slider-track" id="shotTrack">
+        <img src="screenshots/home.jpg" alt="StreamMax app home screen">
+        <img src="screenshots/details.jpg" alt="StreamMax movie details screen" loading="lazy">
+        <img src="screenshots/explore.jpg" alt="StreamMax explore screen" loading="lazy">
+        <img src="screenshots/downloads.jpg" alt="StreamMax downloads screen" loading="lazy">
+        <img src="screenshots/search.jpg" alt="StreamMax search screen" loading="lazy">
+      </div></div></div>
       <div class="shots">
-        <button class="active" onclick="showShot(this,'screenshots/home.jpg')">Home</button>
-        <button onclick="showShot(this,'screenshots/details.jpg')">Details</button>
-        <button onclick="showShot(this,'screenshots/explore.jpg')">Explore</button>
-        <button onclick="showShot(this,'screenshots/downloads.jpg')">Downloads</button>
-        <button onclick="showShot(this,'screenshots/search.jpg')">Search</button>
+        <button class="active" onclick="goShot(0)">Home</button>
+        <button onclick="goShot(1)">Details</button>
+        <button onclick="goShot(2)">Explore</button>
+        <button onclick="goShot(3)">Downloads</button>
+        <button onclick="goShot(4)">Search</button>
       </div>
     </div>
   </div>
@@ -301,6 +314,20 @@
   </div>
 </section>
 
+<section id="tv-app">
+  <div class="wrap">
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:44px 32px;text-align:center">
+      <span class="version-tag">StreamMax TV <span id="tvVersion">v1.0.2</span> is now available</span>
+      <h2>StreamMax on your Android TV</h2>
+      <p style="color:var(--muted);margin:16px auto 0;max-width:640px;font-size:16.5px">The full StreamMax experience on the big screen. Browse with your remote, watch movies and series in HD with Hindi dubbed audio, save Favorites, and continue exactly where you left off with Watch History and resume.</p>
+      <div style="margin-top:26px">
+        <a class="btn" id="tvDownload" href="https://github.com/waizhussain9955/movie-app/releases/download/tv-v1.0.2/StreamMaxTV.apk" style="padding:15px 32px;font-size:16.5px">Download StreamMax TV</a>
+      </div>
+      <p style="color:var(--faint);margin-top:18px;font-size:14px">For Android TV and Google TV. Install the APK on your TV, then updates arrive inside the app.</p>
+    </div>
+  </div>
+</section>
+
 <section id="coming-soon">
   <div class="wrap">
     <div style="background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:44px 32px;text-align:center">
@@ -335,6 +362,7 @@
       <details><summary>How do I update to the latest version?</summary><p>When a new version is released, the app shows an update popup. You can also download the latest APK from this page and install it over your current version — your downloads and history stay intact.</p></details>
       <details><summary>Can I watch downloaded movies without internet?</summary><p>Yes. Anything you download inside the app plays fully offline from the Downloads screen.</p></details>
       <details><summary>Why does Android warn me during installation?</summary><p>Because StreamMax is installed from outside the Play Store, Android shows a standard warning for all such apps. Tap "Install anyway" to continue. The step-by-step guide explains this with screenshots.</p></details>
+      <details><summary>Is there a StreamMax app for Android TV?</summary><p>Yes. StreamMax TV is available for Android TV and Google TV, with remote control navigation, Hindi dubbed audio, Favorites, Watch History and resume. Download it from the TV App section above and follow the TV install steps in the Help Guide.</p></details>
       <details><summary>Which Android versions are supported?</summary><p>StreamMax works on modern Android phones. If the app does not install on your device, check the troubleshooting guide.</p></details>
     </div>
   </div>
@@ -346,33 +374,70 @@
   <a class="btn" href="https://github.com/waizhussain9955/movie-app/releases/latest/download/StreamMax.apk" style="padding:15px 32px;font-size:16.5px">Download for Android</a>
 </div>
 
-<footer>
+<footer style="border-top:1px solid #232836;padding:44px 0 48px;color:#6b7280;font-size:13.5px;margin-top:64px">
   <div class="wrap">
-    <div class="footer-grid">
-      <a class="brand" href="#" style="font-size:17px"><img src="streammax_icon_512.png" alt="StreamMax logo" style="width:30px;height:30px">StreamMax</a>
-      <nav class="footer-links">
-        <a href="#features">Features</a>
-        <a href="#whats-new">What's New</a>
-      <a href="#coming-soon">Coming Soon</a>
-        <a href="#install">How to Install</a>
-        <a href="guide.html">Help Guide</a>
-        <a href="privacy.html">Privacy Policy</a>
-        <a href="terms.html">Terms</a>
-        <a href="#faq">FAQ</a>
-        <a href="https://github.com/waizhussain9955/movie-app" target="_blank" rel="noopener">GitHub</a>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:32px;flex-wrap:wrap;margin-bottom:28px">
+      <div>
+        <a href="index.html" style="display:flex;align-items:center;gap:10px;color:#f2f4f8;text-decoration:none;font-family:'Sora',sans-serif;font-weight:800;font-size:18px"><img src="streammax_icon_512.png" alt="StreamMax logo" style="width:32px;height:32px;border-radius:8px">StreamMax</a>
+        <p style="margin-top:12px;max-width:340px;line-height:1.6">Movies and series in HD with Hindi dubbed audio, on your phone and your Android TV.</p>
+      </div>
+      <nav style="display:flex;gap:56px;flex-wrap:wrap">
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <span style="color:#f2f4f8;font-weight:700;font-size:14px">App</span>
+          <a href="index.html#features" style="color:#a7aebc;text-decoration:none">Features</a>
+          <a href="index.html#tv-app" style="color:#a7aebc;text-decoration:none">TV App</a>
+          <a href="index.html#whats-new" style="color:#a7aebc;text-decoration:none">What's New</a>
+          <a href="index.html#faq" style="color:#a7aebc;text-decoration:none">FAQ</a>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <span style="color:#f2f4f8;font-weight:700;font-size:14px">Support</span>
+          <a href="guide.html" style="color:#a7aebc;text-decoration:none">Help Guide</a>
+          <a href="guide.html#tv-install" style="color:#a7aebc;text-decoration:none">TV Install Guide</a>
+          <a href="index.html#install" style="color:#a7aebc;text-decoration:none">How to Install</a>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <span style="color:#f2f4f8;font-weight:700;font-size:14px">Legal</span>
+          <a href="privacy.html" style="color:#a7aebc;text-decoration:none">Privacy Policy</a>
+          <a href="terms.html" style="color:#a7aebc;text-decoration:none">Terms &amp; Conditions</a>
+        </div>
       </nav>
     </div>
-    <p>© 2026 StreamMax Media. Developed by Waiz Hussain. All rights reserved.</p>
-    <p style="margin-top:6px">StreamMax is a media player and browser. It does not host any movies or series on its own servers; content is provided by third-party sources.</p>
+    <div style="border-top:1px solid #232836;padding-top:22px;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap">
+      <p>© 2026 StreamMax Media. Developed by Waiz Hussain. All rights reserved.</p>
+      <p>StreamMax does not host any media files; content is provided by third-party sources.</p>
+    </div>
   </div>
 </footer>
 
 <script>
-  function showShot(btn, src){
-    document.getElementById('shot').src = src;
-    document.querySelectorAll('.shots button').forEach(function(b){ b.classList.remove('active'); });
-    btn.classList.add('active');
+  fetch('https://raw.githubusercontent.com/waizhussain9955/movie-app/main/tv_version.json')
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      if (j.version_name) document.getElementById('tvVersion').textContent = 'v' + j.version_name;
+      if (j.apk_url) document.getElementById('tvDownload').href = j.apk_url;
+    }).catch(function(){});
+  var shotIndex = 0, shotTimer = null;
+  function goShot(i){
+    shotIndex = i;
+    document.getElementById('shotTrack').style.transform = 'translateX(-' + (i * 100) + '%)';
+    document.querySelectorAll('.shots button').forEach(function(b, j){ b.classList.toggle('active', j === i); });
+    restartShots();
   }
+  function restartShots(){
+    clearInterval(shotTimer);
+    shotTimer = setInterval(function(){ goShot((shotIndex + 1) % 5); }, 3500);
+  }
+  restartShots();
+  var touchX = null;
+  var sliderEl = document.getElementById('shotSlider');
+  sliderEl.addEventListener('touchstart', function(e){ touchX = e.touches[0].clientX; }, {passive:true});
+  sliderEl.addEventListener('touchend', function(e){
+    if (touchX === null) return;
+    var dx = e.changedTouches[0].clientX - touchX;
+    if (dx < -40) goShot((shotIndex + 1) % 5);
+    else if (dx > 40) goShot((shotIndex + 4) % 5);
+    touchX = null;
+  }, {passive:true});
 </script>
 </body>
 </html>

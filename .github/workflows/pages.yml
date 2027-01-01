@@ -39,15 +39,15 @@ jobs:
       - name: Prepare Static Artifact
         run: |
           mkdir -p _site
-          cp index.html _site/index.html
-          cp guide.html _site/guide.html
- cp robots.txt _site/robots.txt
-cp sitemap.xml _site/sitemap.xml
-          cp streammax_icon_512.png _site/streammax_icon_512.png
-          cp -R screenshots _site/screenshots
+          cp index.html _site/
+          cp guide.html _site/
+ cp robots.txt _site/
+cp sitemap.xml _site/
+          cp streammax_icon_512.png _site/
+          cp -r screenshots _site/
           touch _site/.nojekyll
 
-      - name: Upload artifact
+      - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: '_site'

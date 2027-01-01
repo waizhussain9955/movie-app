@@ -30,24 +30,28 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
-      - name: Prepare static files
+
+      - name: Prepare Static Artifact
         run: |
-          mkdir -p _site/screenshots
+          mkdir -p _site
           cp index.html _site/index.html
           cp guide.html _site/guide.html
  cp robots.txt _site/robots.txt
 cp sitemap.xml _site/sitemap.xml
           cp streammax_icon_512.png _site/streammax_icon_512.png
-          cp -R screenshots/. _site/screenshots/
+          cp -R screenshots _site/screenshots
           touch _site/.nojekyll
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: '_site'
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

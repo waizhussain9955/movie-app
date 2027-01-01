@@ -24,6 +24,9 @@ class FirebaseService {
 
   bool _isInitialized = false;
   bool get isInitialized => _isInitialized;
+  bool _initStarted = false;
+  bool _messagingSetupStarted = false;
+  bool _initRetryScheduled = false;
 
   FirebaseMessaging? _messaging;
   String? _fcmToken;
@@ -32,7 +35,27 @@ class FirebaseService {
   FirebaseAnalytics? _analytics;
   FirebaseAnalytics? get analytics => _analytics;
 
+  /// Set by main(): receives notification data on tap so the app can
+  /// open the title instead of always landing on Home.
+  void Function(Map<String, dynamic> data)? onNotificationTap;
+
+  /// Flips true when Analytics is ready, so the app can attach the
+  /// observer even if Firebase init outlived the launch timeout.
+  final ValueNotifier<bool> analyticsReady = ValueNotifier<bool>(false);
+
+  /// Must be called before runApp so background messages are handled
+  /// even when the app was killed.
+  static void registerBackgroundHandler() {
+    FirebaseMessaging.onBackgroundMessage(
+        _firebaseMessagingBackgroundHandler);
+  }
+
   Future<void> init() async {
+    // Idempotent: a second call must not register duplicate FCM
+    // listeners (double foreground notifications / double tap
+    // navigation).
+    if (_initStarted) return;
+    _initStarted = true;
     try {
       // 1. Initialize Firebase Core
       await Firebase.initializeApp();
@@ -46,6 +69,18 @@ class FirebaseService {
       unawaited(_setupMessaging());
     } catch (e) {
       debugPrint('[FirebaseService] Initialization notice: $e');
+      // Finding 255: a transient failure must not disable push/
+      // analytics for the whole session. Allow the next init()
+      // call (and one delayed retry) to try again.
+      _initStarted = false;
+      _isInitialized = false;
+      if (!_initRetryScheduled) {
+        _initRetryScheduled = true;
+        Timer(const Duration(seconds: 30), () {
+          _initRetryScheduled = false;
+          init();
+        });
+      }
       // Non-blocking: App proceeds even if Firebase is unavailable offline
     }
   }
@@ -53,21 +88,20 @@ class FirebaseService {
   Future<void> _setupAnalytics() async {
     try {
       _analytics = FirebaseAnalytics.instance;
+      analyticsReady.value = true;
       await _analytics?.setAnalyticsCollectionEnabled(true);
 
-      // Persistent Device User ID in SharedPreferences
-      final prefs = await SharedPreferences.getInstance();
-      String? persistentUserId = prefs.getString('sm_analytics_user_id');
-      bool isFirstInstall = false;
-      if (persistentUserId == null || persistentUserId.isEmpty) {
-        final rand = DateTime.now().millisecondsSinceEpoch.toRadixString(36);
-        persistentUserId = 'sm_usr_$rand';
-        await prefs.setString('sm_analytics_user_id', persistentUserId);
-        isFirstInstall = true;
-      }
-
-      // Bind persistent User ID to Firebase Analytics
-      await _analytics?.setUserId(id: persistentUserId);
+      // Finding 120: NO persistent analytics user ID. The old
+      // install-timestamp ID (no randomness, so it also leaked
+      // install time and could collide) tied screen, title,
+      // search and download events to one device forever, while
+      // the in-app Privacy Policy said data stays on the phone.
+      // Clear any ID an older build stored/bound.
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('sm_analytics_user_id');
+      } catch (_) {}
+      await _analytics?.setUserId(id: null);
 
       // Set global User Properties
       await _analytics?.setUserProperty(
@@ -80,24 +114,15 @@ class FirebaseService {
       );
       await _analytics?.setUserProperty(name: 'install_source', value: 'website_apk');
 
-      // Set Default Event Parameters across all logged events
+      // Default event parameters: app version only, no user ID.
       await _analytics?.setDefaultEventParameters({
         'app_version': UpdateService.currentVersion,
         'version_code': UpdateService.currentVersionCode,
-        'user_id': persistentUserId,
       });
 
-      // Log AppOpen and explicit app session start event
       await _analytics?.logAppOpen();
-      await _analytics?.logEvent(
-        name: 'app_session_start',
-        parameters: {
-          'is_first_install': isFirstInstall ? 1 : 0,
-          'launch_time': DateTime.now().toIso8601String(),
-        },
-      );
 
-      debugPrint('[Analytics] Firebase Analytics active (User ID: $persistentUserId, firstInstall: $isFirstInstall)');
+      debugPrint('[Analytics] Firebase Analytics active (anonymous, no user ID)');
     } catch (e) {
       debugPrint('[Analytics] Setup notice: $e');
     }
@@ -109,13 +134,15 @@ class FirebaseService {
     } catch (_) {}
   }
 
+  // Finding 120: title-level and raw-search events are NOT
+  // sent. Signatures keep title/id/term parameters so call
+  // sites are unchanged, but only anonymous aggregate facts
+  // (category, server label, query length) leave the phone.
   Future<void> logMovieView({required String title, required String id, String? category}) async {
     try {
       await _analytics?.logEvent(
         name: 'movie_view',
         parameters: {
-          'movie_title': title,
-          'movie_id': id,
           'category': category ?? 'general',
         },
       );
@@ -127,7 +154,6 @@ class FirebaseService {
       await _analytics?.logEvent(
         name: 'stream_start',
         parameters: {
-          'movie_title': title,
           'server_name': server,
         },
       );
@@ -136,19 +162,20 @@ class FirebaseService {
 
   Future<void> logSearch(String searchTerm) async {
     try {
-      await _analytics?.logSearch(searchTerm: searchTerm);
+      // Length only: debounced partial queries must never leave
+      // the phone as raw search text.
+      await _analytics?.logEvent(
+        name: 'search',
+        parameters: {
+          'term_length': searchTerm.trim().length,
+        },
+      );
     } catch (_) {}
   }
 
   Future<void> logDownloadStart({required String title, required String id}) async {
     try {
-      await _analytics?.logEvent(
-        name: 'download_start',
-        parameters: {
-          'movie_title': title,
-          'movie_id': id,
-        },
-      );
+      await _analytics?.logEvent(name: 'download_start');
     } catch (_) {}
   }
 
@@ -159,29 +186,22 @@ class FirebaseService {
   }
 
   Future<void> _setupMessaging() async {
+    if (_messagingSetupStarted) return;
+    _messagingSetupStarted = true;
+    // Finding 121: handlers first, every step isolated. One
+    // permission/topic/token failure must never stop the rest.
+    _messaging = FirebaseMessaging.instance;
     try {
-      _messaging = FirebaseMessaging.instance;
-
-      // Register background handler
-      FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
-
-      // Request notification permission (Android 13+ & iOS)
-      final settings = await _messaging?.requestPermission(
-        alert: true,
-        badge: true,
-        sound: true,
-        provisional: false,
-      );
-      debugPrint('[FCM] Permission granted: ${settings?.authorizationStatus}');
-
-      // Subscribe to global topics for instant broadcast updates
-      await _messaging?.subscribeToTopic('all_users');
-      await _messaging?.subscribeToTopic('updates');
-      await _messaging?.subscribeToTopic('new_movies');
-
-      // Handle notifications when the app is in foreground.
-      // FCM does not show a tray notification while the app is open,
-      // so post one natively through MainActivity.
+      const MethodChannel('com.waiz.streammax/push')
+          .setMethodCallHandler((call) async {
+        if (call.method == 'notificationTap' && call.arguments is Map) {
+          onNotificationTap?.call(
+              Map<String, dynamic>.from(call.arguments as Map));
+        }
+        return null;
+      });
+    } catch (_) {}
+    try {
       FirebaseMessaging.onMessage.listen((RemoteMessage message) {
         debugPrint('[FCM] Foreground notification received: ${message.notification?.title}');
         final title = message.notification?.title ??
@@ -190,26 +210,59 @@ class FirebaseService {
         final body = message.notification?.body ??
             message.data['body'] as String? ??
             '';
-        const MethodChannel('com.waiz.streammax/push')
-            .invokeMethod('show', {'title': title, 'body': body})
-            .catchError((_) => null);
+        // Finding 201: data-only/silent push shows nothing.
+        final hasContent = message.notification != null ||
+            (message.data['title'] as String?)?.trim().isNotEmpty ==
+                true ||
+            body.trim().isNotEmpty;
+        if (!hasContent) return;
+        // Finding 127: routing data rides along so a foreground
+        // notification tap opens the title like background taps.
+        const MethodChannel('com.waiz.streammax/push').invokeMethod('show', {
+          'title': title,
+          'body': body,
+          'data': message.data.map(
+              (k, v) => MapEntry(k, v?.toString() ?? '')),
+        }).catchError((_) => null);
       });
-
-      // Handle user tapping on notification to open app
+    } catch (e) { debugPrint('[FCM] onMessage setup: $e'); }
+    try {
       FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
         debugPrint('[FCM] Notification opened: ${message.data}');
+        onNotificationTap?.call(message.data);
       });
-
-      // Get device registration token
-      // ignore: deprecated_member_use
-      _fcmToken = await _messaging?.getToken();
-      debugPrint('[FCM] Registered Device Token: $_fcmToken');
+    } catch (e) { debugPrint('[FCM] onMessageOpenedApp setup: $e'); }
+    try {
       _messaging?.onTokenRefresh.listen((token) {
         _fcmToken = token;
         debugPrint('[FCM] Token refreshed');
       });
-    } catch (e) {
-      debugPrint('[FCM] Messaging setup notice: $e');
+    } catch (e) { debugPrint('[FCM] token listener setup: $e'); }
+    // Finding 243: the tap that cold-started the app is handled
+    // BEFORE the permission prompt and topic subscriptions. Those
+    // can sit unanswered / slow on the network for a long time,
+    // and the user's tap must never wait behind them.
+    try {
+      final initial = await FirebaseMessaging.instance.getInitialMessage();
+      if (initial != null) onNotificationTap?.call(initial.data);
+    } catch (e) { debugPrint('[FCM] Initial message: $e'); }
+    try {
+      final settings = await _messaging?.requestPermission(
+        alert: true, badge: true, sound: true, provisional: false,
+      );
+      debugPrint('[FCM] Permission granted: ${settings?.authorizationStatus}');
+    } catch (e) { debugPrint('[FCM] Permission: $e'); }
+    for (final topic in const ['all_users', 'updates', 'new_movies']) {
+      try {
+        await _messaging?.subscribeToTopic(topic);
+      } catch (e) { debugPrint('[FCM] Topic $topic: $e'); }
     }
+    try {
+      // ignore: deprecated_member_use
+      _fcmToken = await _messaging?.getToken();
+      // Finding 256: never log the token itself.
+      debugPrint('[FCM] Registered device token: '
+          '${_fcmToken == null ? 'none' : 'received'}');
+    } catch (e) { debugPrint('[FCM] Token: $e'); }
   }
 }

@@ -1,0 +1,19 @@
+# StreamMax backend Worker — deploy steps in README.md.
+# Nothing here runs until Abdul deploys with his own Cloudflare
+# account. The app works GitHub-only while workersUrl is empty.
+name = "streammax-backend"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+# Optional KV for report aggregates + last-good config copy.
+# Create it, then uncomment and paste the id (README step 3):
+#   npx wrangler kv namespace create SCORES
+# [[kv_namespaces]]
+# binding = "SCORES"
+# id = "PASTE_KV_NAMESPACE_ID_HERE"
+
+# Optional overrides (defaults already point at testing-app):
+# [vars]
+# CONFIG_URL = "https://raw.githubusercontent.com/waizhussain9955/testing-app/main/servers.json"
+# MIRROR_URL = "https://cdn.jsdelivr.net/gh/waizhussain9955/testing-app@main/servers.json"

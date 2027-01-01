@@ -12,7 +12,12 @@ class PlayerLoadingView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    // Finding 105: never eat taps. The landscape bar / failover
+    // banner render above this view, and taps elsewhere must
+    // reach the tap-to-toggle-controls layer underneath instead
+    // of dying on the loading overlay for the whole load.
+    return IgnorePointer(
+      child: Container(
       color: Colors.black,
       child: Center(
         child: Column(
@@ -29,6 +34,7 @@ class PlayerLoadingView extends StatelessWidget {
             ),
           ],
         ),
+      ),
       ),
     );
   }

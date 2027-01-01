@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="external_files" path="." />
-    <external-files-path name="external_files_path" path="." />
-    <external-cache-path name="external_cache" path="." />
-    <cache-path name="cache" path="." />
-    <files-path name="files" path="." />
+    <!-- Finding 67: only the update-APK subfolder of the cache dir
+         is shareable. The update service downloads into
+         <cache>/updates/ (getTemporaryDirectory()/updates); nothing
+         else in internal/external storage is exposed. -->
+    <cache-path name="updates" path="updates/" />
 </paths>

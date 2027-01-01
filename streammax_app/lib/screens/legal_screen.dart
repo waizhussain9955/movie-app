@@ -7,7 +7,7 @@ class LegalScreen extends StatelessWidget {
   const LegalScreen({super.key, required this.title, required this.body});
 
   static const String privacyPolicy = '''
-Last updated: 19 December 2026
+Last updated: 29 December 2026
 
 Welcome to StreamMax. Your privacy matters to us. This Privacy Policy explains what information the app uses, how it is used, and the choices you have. By using StreamMax, you agree to this policy.
 
@@ -17,38 +17,41 @@ StreamMax is designed to keep your personal data on your own phone. The followin
 • Your watch history and Continue Watching list
 • Movies and episodes you download for offline viewing
 • Your app settings, such as video quality, Wi-Fi-only downloads, and parental control PIN
-• A crash log, saved only if the app closes unexpectedly, so you can see what happened
+• A crash log, saved only on this device if the app closes unexpectedly, to help diagnose problems
 
 We do not have access to this information. If you delete the app, this data is deleted with it.
 
-2. Information we do not collect
+2. Anonymous usage statistics
+To understand how the app is used and fix problems, StreamMax sends anonymous, aggregate usage statistics, such as the app version, which screens are opened, and that a search, playback or download happened (for a search, only how long the search text was). These statistics do not include your name, profile, watch history, the titles you watch or download, or the words you search for, and they are not tied to a persistent user ID. Because they are anonymous and aggregate, statistics already sent cannot be recalled or deleted for one phone when the app is uninstalled; uninstalling stops any further statistics.
+
+3. Information we do not collect
 StreamMax does not ask you to create an account. We do not collect your name, email address, phone number, contacts, photos, or location. We do not sell any personal information to anyone.
 
-3. Third-party streaming sources
+4. Third-party streaming sources
 StreamMax is a media player and browser. Movies and series are streamed from third-party sources that we do not own or control. When you play a title, your device connects directly to that source, and the source may see standard technical information such as your IP address and device type, and may use cookies under its own privacy policy. We recommend reviewing the privacy policies of those sources. We are not responsible for their data practices.
 
-4. Posters and movie information
+5. Posters and movie information
 Movie posters, titles, ratings, and descriptions are provided by public movie databases. Loading a poster connects your device to that database's image servers, which may log standard technical requests.
 
-5. Downloads
+6. Downloads
 Downloaded titles are saved in the app's private storage on your device. They are not uploaded anywhere. You can delete any download at any time from the Downloads screen.
 
-6. Notifications
-If you allow notifications, the app may notify you about new content and download progress. You can turn notifications off at any time in your phone's settings.
+7. Notifications
+If you allow notifications, the app may notify you about new content and download progress. Delivering notifications uses a device notification token and topic subscriptions handled by the notification service; the token identifies the app installation for delivery only and is not linked to your profile or watch history. You can turn notifications off at any time in your phone's settings.
 
-7. Children's privacy
+8. Children's privacy
 StreamMax is not directed at children under 13, and we do not knowingly collect information from children. Parents can use the built-in Parental Control PIN to protect app settings.
 
-8. Data security
-Because your data stays on your device, its security depends on your device's own protection, such as your screen lock. Keep your phone secure and only install the app from trusted sources.
+9. Data security
+Your personal data listed in section 1 stays on your device, so its security depends on your device's own protection, such as your screen lock. Keep your phone secure and only install the app from trusted sources.
 
-9. Your choices
-You are in control: clear your watch history from My Profile, delete downloads, change or remove your profile name, and uninstall the app to remove all locally stored data.
+10. Your choices
+You are in control: clear your watch history from My Profile, delete downloads, change or remove your profile name, turn off notifications in your phone's settings, and uninstall the app to remove all locally stored data and stop anonymous usage statistics.
 
-10. Changes to this policy
+11. Changes to this policy
 We may update this Privacy Policy from time to time. The updated version will be available inside the app, and continued use of StreamMax means you accept the changes.
 
-11. Contact us
+12. Contact us
 If you have any questions about this Privacy Policy, please contact the developer through the app's store listing.
 ''';
 
@@ -102,7 +105,7 @@ What you can do with StreamMax:
 • Hindi dubbed content — enjoy popular movies and series with Hindi audio, including full Hindi seasons of your favourite shows.
 • Download for offline — save movies and episodes to your phone and watch them anywhere, even without internet.
 • Continue Watching — pick up exactly where you left off; StreamMax remembers your position in every title.
-• Watch History — see everything you have watched recently, and clear it anytime from My Profile.
+• Watch History — your latest 50 watched titles (finished titles are removed automatically); clear it anytime from My Profile.
 • Cast to TV — send your movie to a Smart TV and enjoy it on the big screen.
 • Fast search — find any movie, series, or episode in seconds.
 • Personal profile — set your name and avatar colour to make the app your own.

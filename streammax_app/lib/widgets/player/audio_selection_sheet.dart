@@ -78,7 +78,7 @@ void showAudioSelectionSheet({
               _AudioOptionTile(
                 flag: '🇪🇸',
                 title: 'Spanish (Original)',
-                subtitle: 'Original Spanish European track',
+                subtitle: 'Only if this server has a Spanish track',
                 selected: false,
                 onTap: () {
                   Navigator.pop(ctx);

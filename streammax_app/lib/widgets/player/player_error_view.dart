@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../models/movie.dart';
 
 /// Top floating warning banner shown when the active server is slow or missing content,
 /// offering single-tap server switch and retry actions.
@@ -10,6 +11,9 @@ class PlayerFailoverBanner extends StatelessWidget {
   final VoidCallback onOpenServers;
   final VoidCallback onRetry;
 
+  /// Finding 106: hides only the banner (playback untouched).
+  final VoidCallback? onDismiss;
+
   const PlayerFailoverBanner({
     super.key,
     required this.currentServerIndex,
@@ -18,6 +22,7 @@ class PlayerFailoverBanner extends StatelessWidget {
     required this.onSwitchNext,
     required this.onOpenServers,
     required this.onRetry,
+    this.onDismiss,
   });
 
   @override
@@ -49,7 +54,10 @@ class PlayerFailoverBanner extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  errorReason ?? 'Server ${currentServerIndex + 1} slow / not responding',
+                  // Finding 240: backup par "Backup Server",
+                  // kabhi "Server 6" nahi.
+                  errorReason ??
+                      '${serverShortLabel(currentServerIndex)} slow / not responding',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.bold,
@@ -60,7 +68,7 @@ class PlayerFailoverBanner extends StatelessWidget {
                 ),
                 Text(
                   totalServers > 1
-                      ? 'Tap Switch for Server ${((currentServerIndex + 1) % totalServers) + 1} or Retry'
+                      ? 'Tap Switch for ${serverShortLabel((currentServerIndex + 1) % totalServers)} or Retry'
                       : 'Tap Retry to reload stream',
                   style: const TextStyle(color: Color(0xFF9EA3AE), fontSize: 11),
                 ),
@@ -84,6 +92,13 @@ class PlayerFailoverBanner extends StatelessWidget {
               style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
             ),
           ),
+          if (onDismiss != null)
+            IconButton(
+              icon: const Icon(Icons.close_rounded,
+                  color: Colors.white70, size: 18),
+              tooltip: 'Dismiss',
+              onPressed: onDismiss,
+            ),
         ],
       ),
     );
@@ -98,6 +113,7 @@ class PlayerUnavailableView extends StatelessWidget {
   final VoidCallback onRetry;
   final VoidCallback onChooseServer;
   final VoidCallback onOpenProviders;
+  final VoidCallback? onBack;
 
   const PlayerUnavailableView({
     super.key,
@@ -107,6 +123,7 @@ class PlayerUnavailableView extends StatelessWidget {
     required this.onRetry,
     required this.onChooseServer,
     required this.onOpenProviders,
+    this.onBack,
   });
 
   @override
@@ -129,10 +146,10 @@ class PlayerUnavailableView extends StatelessWidget {
                 child: const Icon(Icons.videocam_off_rounded, color: Color(0xFFE50914), size: 42),
               ),
               const SizedBox(height: 16),
-              Text(
-                'Stream Unavailable for "$movieTitle"',
+              const Text(
+                'Movie Currently Unavailable',
                 textAlign: TextAlign.center,
-                style: const TextStyle(
+                style: TextStyle(
                   color: Colors.white,
                   fontSize: 17,
                   fontWeight: FontWeight.bold,
@@ -150,6 +167,18 @@ class PlayerUnavailableView extends StatelessWidget {
                 runSpacing: 10,
                 alignment: WrapAlignment.center,
                 children: [
+                  if (onBack != null)
+                    OutlinedButton.icon(
+                      onPressed: onBack,
+                      icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                      label: const Text('Back'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Color(0xFF2B3244)),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
                   ElevatedButton.icon(
                     onPressed: onRetry,
                     icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -165,7 +194,7 @@ class PlayerUnavailableView extends StatelessWidget {
                     OutlinedButton.icon(
                       onPressed: onChooseServer,
                       icon: const Icon(Icons.dns_rounded, size: 18),
-                      label: const Text('Switch Mirror'),
+                      label: const Text('Choose Server'),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: Colors.white,
                         side: const BorderSide(color: Color(0xFF2B3244)),
@@ -175,11 +204,11 @@ class PlayerUnavailableView extends StatelessWidget {
                     ),
                   OutlinedButton.icon(
                     onPressed: onOpenProviders,
-                    icon: const Icon(Icons.storage_rounded, color: Color(0xFF00E676), size: 18),
+                    icon: const Icon(Icons.storage_rounded, color: Color(0xFF34C759), size: 18),
                     label: const Text('Try Providers'),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFF00E676),
-                      side: const BorderSide(color: Color(0xFF00C853)),
+                      foregroundColor: const Color(0xFF34C759),
+                      side: const BorderSide(color: Color(0xFF1F9D55)),
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),

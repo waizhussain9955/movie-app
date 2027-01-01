@@ -9,11 +9,18 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import 'ads_tv.dart';
+import 'server_config.dart';
+
 const _apiKey = '15d2ea6d0dc1d476efbca3eba2b9bbfb';
 const _base = 'https://api.themoviedb.org/3';
 const _img = 'https://image.tmdb.org/t/p/w342';
 const _backdrop = 'https://image.tmdb.org/t/p/w780';
 const _red = Color(0xFFF00012);
+// Keep in sync with pubspec.yaml version (1.0.3+4) and tv_version.json.
+// A mismatch here is what makes the update popup loop.
+const _tvVersionCode = 4;
+const _tvVersionName = '1.0.3';
 const _bg = Color(0xFF050505);
 
 void logTv(String name, [Map<String, Object>? params]) {
@@ -38,6 +45,9 @@ Future<void> main() async {
       await FirebaseAnalytics.instance.setUserProperty(name: 'user_name', value: savedName);
     }
   } catch (_) {}
+  // Backend Phase 5: same servers.json as mobile + website.
+  // Fire-and-forget; defaults cover playback until it lands.
+  unawaited(TvServerConfigService.ensureLoaded());
   SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   runApp(const StreamMaxTvApp());
@@ -68,7 +78,7 @@ class StreamMaxTvApp extends StatelessWidget {
           final scale = (w / 1600).clamp(0.42, 1.0);
           return MediaQuery(
             data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
-            child: child!,
+            child: Stack(children: [child!, const Positioned.fill(child: TvAdOverlay())]),
           );
         },
         home: const SplashScreen(),
@@ -189,26 +199,52 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
   Future<void> _checkUpdate() async {
-    try {
-      final r = await http.get(Uri.parse(
-        'https://raw.githubusercontent.com/waizhussain9955/movie-app/main/tv_version.json'))
-        .timeout(const Duration(seconds: 10));
-      if (r.statusCode != 200 || !mounted) return;
-      final j = json.decode(r.body) as Map<String, dynamic>;
-      final code = (j['version_code'] as num?)?.toInt() ?? 1;
-      const currentCode = 3;
-      if (code <= currentCode) return;
-      await showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => _UpdateDialog(
-          title: (j['update_title'] ?? 'New update available').toString(),
-          versionName: (j['version_name'] ?? '').toString(),
-          changelog: (j['changelog'] ?? '').toString(),
-          apkUrl: (j['apk_url'] ?? '').toString(),
-        ),
-      );
-    } catch (_) {}
+    // 9771.help first (future home), then testing, then legacy.
+    // A bad/mismatched file must never loop the popup: code must
+    // be newer, name must differ from installed, APK link must be
+    // https on a trusted host.
+    const urls = [
+      'https://9771.help/tv_version.json',
+      'https://raw.githubusercontent.com/waizhussain9955/testing-app/main/tv_version.json',
+      'https://raw.githubusercontent.com/waizhussain9955/movie-app/main/tv_version.json',
+    ];
+    for (final url in urls) {
+      try {
+        final r = await http.get(Uri.parse(url))
+            .timeout(const Duration(seconds: 6));
+        if (r.statusCode != 200 || !mounted) continue;
+        final decoded = json.decode(r.body);
+        if (decoded is! Map<String, dynamic>) continue;
+        final rawCode = decoded['version_code'];
+        if (rawCode is! num || !rawCode.isFinite) continue;
+        final code = rawCode.toInt();
+        final name = (decoded['version_name'] ?? '').toString().trim();
+        final apkUrl = (decoded['apk_url'] ?? '').toString().trim();
+        final apkUri = Uri.tryParse(apkUrl);
+        const trusted = {
+          '9771.help', 'www.9771.help', 'github.com',
+          'release-assets.githubusercontent.com',
+        };
+        if (code <= _tvVersionCode || code > _tvVersionCode + 100) continue;
+        if (name.isEmpty || name == _tvVersionName) continue;
+        if (apkUri == null || apkUri.scheme != 'https' ||
+            !trusted.contains(apkUri.host)) continue;
+        if (!mounted) return;
+        await showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => _UpdateDialog(
+            title: (decoded['update_title'] ?? 'New update available').toString(),
+            versionName: name,
+            changelog: (decoded['changelog'] ?? '').toString(),
+            apkUrl: apkUrl,
+          ),
+        );
+        return;
+      } catch (_) {
+        continue;
+      }
+    }
   }
   Future<List<(String, List<TitleItem>)>> _load() async {
     final data = await Future.wait([
@@ -393,6 +429,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 },
               )),
             ])),
+            const TvBannerAd(),
           ]),
         ),
       ),
@@ -611,7 +648,22 @@ class _DetailsScreenState extends State<DetailsScreen> {
   int _resumeAt = 0;
 
   @override
-  void initState() { super.initState(); _loadDetails(); _loadResume(); }
+  void initState() {
+    super.initState();
+    // Backend ads: interstitial at most once per cooldown, only
+    // if already loaded; never blocks opening details.
+    Future<void>.delayed(const Duration(milliseconds: 900), () {
+      if (mounted) TvAds.instance.maybeShowInterstitial();
+    });
+    _loadDetails();
+    _loadResume();
+    // Refresh the server buttons if the shared config lands
+    // after this screen is already open. Focus stays where it
+    // is: the same _FocusButton row is rebuilt in place.
+    TvServerConfigService.ensureLoaded().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
 
   Future<void> _loadDetails() async {
     final t = widget.item;
@@ -676,27 +728,58 @@ class _DetailsScreenState extends State<DetailsScreen> {
   }
   void _play(int i, {bool resume = false}) {
     final t = widget.item;
-    logTv('play_title', {'title': t.name, 'type': t.isTv ? 'series' : 'movie', 'season': resume ? _resumeSeason : _season, 'episode': resume ? _resumeEpisode : _episode, 'server': _servers[i].$1});
+    final servers = _servers;
+    if (i < 0 || i >= servers.length || servers[i].$2.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('HD Hindi is not available for this title yet')));
+      return;
+    }
+    logTv('play_title', {'title': t.name, 'type': t.isTv ? 'series' : 'movie', 'season': resume ? _resumeSeason : _season, 'episode': resume ? _resumeEpisode : _episode, 'server': servers[i].$1});
     saveHistory('tv_watch_history', t.encode());
+    final baseUrl = servers[i].$2;
+    // VidLink accepts a startAt query value; other config servers
+    // resume through the player screen's own seek instead.
+    final isVidLink = Uri.tryParse(baseUrl)?.host == 'vidlink.pro';
+    final playUrl = (resume && _resumeAt > 30 && isVidLink)
+        ? '$baseUrl${baseUrl.contains('?') ? '&' : '?'}startAt=$_resumeAt'
+        : baseUrl;
     Navigator.push(context, MaterialPageRoute(builder: (_) => PlayerScreen(
-      url: (resume && _resumeAt > 30 && _servers[i].$2.contains('vidlink.pro')) ? '${_servers[i].$2}&startAt=$_resumeAt' : _servers[i].$2, title: t.name,
+      url: playUrl, title: t.name,
       resumeKey: 'resume_${t.isTv ? 'tv' : 'movie'}_${t.id}', season: resume ? _resumeSeason : _season, episode: resume ? _resumeEpisode : _episode,
       startAt: resume ? _resumeAt : 0)));
   }
 
+  /// Backend Phase 5: English Server 1-5, then HD Hindi Server
+  /// 1-5, both from the shared servers.json ranking (built-in
+  /// defaults until the fetch lands). Real names stay hidden.
+  /// Buttons, focus order and direct autoplay on OK are unchanged:
+  /// the same _tvButton/_FocusButton row, first button autofocus.
   List<(String, String)> get _servers {
     final t = widget.item;
-    final list = <(String, String)>[
-      ('Server 1 HD', t.isTv ? 'https://vidlink.pro/tv/${t.id}/$_season/$_episode?primaryColor=e50914&autoplay=true' : 'https://vidlink.pro/movie/${t.id}?primaryColor=e50914&autoplay=true'),
-      ('Server 2 HD', t.isTv ? 'https://vidsrc.buzz/embed/tv/${t.id}/$_season/$_episode' : 'https://vidsrc.buzz/embed/movie/${t.id}'),
-      ('Server 3 HD', t.isTv ? 'https://vidsrc.net/embed/tv?tmdb=${t.id}&season=$_season&episode=$_episode' : 'https://vidsrc.net/embed/movie?tmdb=${t.id}'),
-    ];
-    final s = _season.toString().padLeft(2, '0');
-    final e = _episode.toString().padLeft(2, '0');
-    if (_imdbId != null) {
-      list.add(('🇮🇳 HD Hindi', t.isTv ? 'https://play4u.org/series/$_imdbId/s-$s/ep-$e' : 'https://play4u.org/$_imdbId'));
+    final config = TvServerConfigService.current;
+    final list = config.topServers(
+      hindi: false,
+      tmdbId: t.id,
+      imdbId: _imdbId,
+      isTv: t.isTv,
+      season: _season,
+      episode: _episode,
+    );
+    // Hindi list is not gated on IMDb: TMDB-based Hindi servers
+    // and backend slots can build without it; IMDb templates
+    // skip themselves in buildUrl when the id is missing.
+    final hindi = config.topServers(
+      hindi: true,
+      tmdbId: t.id,
+      imdbId: _imdbId,
+      isTv: t.isTv,
+      season: _season,
+      episode: _episode,
+    );
+    if (hindi.isNotEmpty) {
+      list.addAll(hindi);
     } else {
-      list.add((_detailsFailed ? '🇮🇳 HD Hindi (not available)' : '🇮🇳 HD Hindi (loading…)', ''));
+      list.add((_detailsFailed ? 'HD Hindi (not available)' : 'HD Hindi (loading…)', ''));
     }
     return list;
   }
@@ -806,8 +889,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
   static const _trusted = [
     'vidlink.pro', 'vidsrc.to', 'vidsrc.buzz', 'vidsrc.net', 'play4u.org', 'hdplay4u.tv',
     'cloudnestra.com', 'prorcp.com', 'jwplayer.com', 'jwplatform.com', 'cdn.jsdelivr.net',
-    'google.com', 'gstatic.com', 'cloudflare.com', 'cloudfront.net', 'akamaized.net',
+    'gstatic.com', 'cloudfront.net', 'akamaized.net',
   ];
+
+  /// Existing player/CDN hosts plus every visible server host from
+  /// the shared servers.json, so a config-added server can load in
+  /// the player without an app update. Ad hosts stay blocked.
+  Set<String> get _allowedHosts =>
+      {..._trusted, ...TvServerConfigService.current.visibleHosts};
   late final WebViewController _controller = WebViewController()
     ..setJavaScriptMode(JavaScriptMode.unrestricted)
     ..setUserAgent('Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36')
@@ -815,7 +904,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     ..setNavigationDelegate(NavigationDelegate(
       onNavigationRequest: (req) {
         final host = Uri.tryParse(req.url)?.host ?? '';
-        final ok = _trusted.any((d) => host == d || host.endsWith('.$d')) || host.contains('player') || host.contains('embed') || host.contains('stream') || host.contains('cdn');
+        // Exact host or subdomain only. Generic words like
+        // player/embed/stream/cdn must never allow a host, or a
+        // provider ad page with such a name could enter.
+        final ok = host.isNotEmpty &&
+            _allowedHosts.any((d) => host == d || host.endsWith('.$d'));
         return ok ? NavigationDecision.navigate : NavigationDecision.prevent;
       },
       onPageFinished: (_) => _controller.runJavaScript(r'''
@@ -833,10 +926,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
           }
           try { Object.defineProperty(window, 'Notification', {value: undefined}); } catch(e) {}
           var kill = function(){
+            var goodHosts = GOODHOSTSVALUE;
             document.querySelectorAll('iframe').forEach(function(f){
               var src = (f.src || '').toLowerCase();
-              var good = src.includes('vidlink') || src.includes('vidsrc') || src.includes('play4u') ||
-                         src.includes('cloudnestra') || src.includes('prorcp');
+              var host = '';
+              try { host = new URL(src, location.href).hostname; } catch(e) {}
+              var good = host && goodHosts.some(function(h){
+                return host === h || host.endsWith('.' + h);
+              });
               if (!good) f.remove();
             });
             document.querySelectorAll('a[target="_blank"], a[href^="http"]').forEach(function(a){
@@ -892,7 +989,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
             }, 2500);
           }
         })();
-      '''.replaceAll('STARTATVALUE', '${widget.startAt}')),
+      '''.replaceAll('STARTATVALUE', '${widget.startAt}')
+          .replaceAll('GOODHOSTSVALUE',
+              json.encode(_allowedHosts.toList()))),
     ))
     ..addJavaScriptChannel('Resume', onMessageReceived: (msg) async {
       final key = widget.resumeKey;
@@ -909,6 +1008,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    TvAds.instance.playerActive = true;
     _remote.invokeMethod('playerActive', true);
     _remote.setMethodCallHandler((call) async {
       final cmd = call.method;
@@ -964,6 +1064,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   void dispose() {
+    TvAds.instance.playerActive = false;
     _remote.invokeMethod('playerActive', false);
     _remote.setMethodCallHandler(null);
     super.dispose();
@@ -1617,10 +1718,31 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 final season = v.isNotEmpty ? int.tryParse(v[0]) ?? 1 : 1;
                 final episode = v.length > 1 ? int.tryParse(v[1]) ?? 1 : 1;
                 final startAt = v.length > 2 ? int.tryParse(v[2]) ?? 0 : 0;
-                final base = item.isTv
-                    ? 'https://vidlink.pro/tv/${item.id}/$season/$episode?primaryColor=e50914&autoplay=true'
-                    : 'https://vidlink.pro/movie/${item.id}?primaryColor=e50914&autoplay=true';
-                final url = startAt > 30 ? '$base&startAt=$startAt' : base;
+                // English Server 1 from the shared servers.json;
+                // built-in defaults if the config hides them all.
+                var english = TvServerConfigService.current.topServers(
+                    hindi: false,
+                    tmdbId: item.id,
+                    isTv: item.isTv,
+                    season: season,
+                    episode: episode,
+                    count: 1);
+                if (english.isEmpty) {
+                  english = TvServerConfig.defaults.topServers(
+                      hindi: false,
+                      tmdbId: item.id,
+                      isTv: item.isTv,
+                      season: season,
+                      episode: episode,
+                      count: 1);
+                }
+                if (english.isEmpty) return;
+                final base = english.first.$2;
+                final isVidLink =
+                    Uri.tryParse(base)?.host == 'vidlink.pro';
+                final url = (startAt > 30 && isVidLink)
+                    ? '$base${base.contains('?') ? '&' : '?'}startAt=$startAt'
+                    : base;
                 if (context.mounted) {
                   Navigator.push(context, MaterialPageRoute(builder: (_) => PlayerScreen(
                     url: url, title: item.name, resumeKey: 'resume_${item.isTv ? 'tv' : 'movie'}_${item.id}',
@@ -1701,7 +1823,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const Text('Movies and series in HD, with Hindi dubbed audio. Watch on Android TV and Google TV with your remote.',
                 style: TextStyle(fontSize: 20, color: Colors.white70, height: 1.5)),
             const SizedBox(height: 24),
-            const Text('Version  v1.0.2', style: TextStyle(fontSize: 22)),
+            const Text('Version  v1.0.3', style: TextStyle(fontSize: 22)),
             const SizedBox(height: 36),
           ]),
         )),
@@ -1733,7 +1855,7 @@ class _AboutScreenState extends State<AboutScreen> {
         const SizedBox(width: 18),
         const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('StreamMax TV', style: TextStyle(fontSize: 42, fontWeight: FontWeight.w900)),
-          Text('Version 1.0.2', style: TextStyle(fontSize: 20, color: Colors.white60)),
+          Text('Version 1.0.3', style: TextStyle(fontSize: 20, color: Colors.white60)),
         ]),
       ]),
       const SizedBox(height: 36),

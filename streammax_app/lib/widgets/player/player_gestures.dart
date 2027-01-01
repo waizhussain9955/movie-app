@@ -7,8 +7,6 @@ class PlayerGestureLayer extends StatelessWidget {
   final double movieBrightness;
   final bool showVolumeHud;
   final bool showBrightnessHud;
-  final ValueChanged<double> onVolumeDelta;
-  final ValueChanged<double> onBrightnessDelta;
 
   const PlayerGestureLayer({
     super.key,
@@ -16,8 +14,6 @@ class PlayerGestureLayer extends StatelessWidget {
     required this.movieBrightness,
     required this.showVolumeHud,
     required this.showBrightnessHud,
-    required this.onVolumeDelta,
-    required this.onBrightnessDelta,
   });
 
   @override
@@ -26,7 +22,13 @@ class PlayerGestureLayer extends StatelessWidget {
     // while seeking, changing volume/brightness mid-scrub. Brightness
     // now simply follows the phone's own brightness; volume and
     // brightness remain adjustable from the Volume & Brightness sheet.
-    return Stack(
+    // Finding 111: HUD pills are display-only. Without
+    // IgnorePointer the pill ate center taps (toggle controls /
+    // web-player play-pause) for the whole 1.6s it was shown.
+    // (The old onVolumeDelta/onBrightnessDelta callbacks were
+    // dead API — swipe gestures are gone — and are removed.)
+    return IgnorePointer(
+      child: Stack(
       children: [
         if (showVolumeHud)
           Center(
@@ -55,6 +57,7 @@ class PlayerGestureLayer extends StatelessWidget {
             ),
           ),
       ],
+      ),
     );
   }
 }

@@ -1,7 +1,7 @@
 name: streammax_tv
 description: "StreamMax TV - Android TV / Google TV app."
 publish_to: 'none'
-version: 1.0.2+3
+version: 1.0.3+4
 environment:
   sdk: ^3.10.7
 dependencies:
@@ -13,6 +13,7 @@ dependencies:
   shared_preferences: ^2.5.5
   firebase_core: ^5.1.0
   firebase_analytics: ^13.0.1
+  google_mobile_ads: ^6.0.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 void showVolumeBrightnessSheet({
@@ -6,8 +7,10 @@ void showVolumeBrightnessSheet({
   required double initialBrightness,
   required ValueChanged<double> onVolumeChanged,
   required ValueChanged<double> onBrightnessChanged,
+  ValueListenable<double>? volumeListenable,
 }) {
   var vol = initialVolume;
+  var _draggingVolume = false;
   var bright = initialBrightness;
 
   showModalBottomSheet(
@@ -18,8 +21,17 @@ void showVolumeBrightnessSheet({
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
     builder: (ctx) {
-      return StatefulBuilder(
+      return AnimatedBuilder(
+        animation: volumeListenable ?? ValueNotifier<double>(initialVolume),
+        builder: (ctx, _) => StatefulBuilder(
         builder: (context, setModalState) {
+          // Finding 136: hardware buttons / quantized native
+          // volume sync the sheet while it is open.
+          if (volumeListenable != null &&
+              (volumeListenable.value - vol).abs() > 0.001 &&
+              !_draggingVolume) {
+            vol = volumeListenable.value;
+          }
           final volPct = (vol * 100).round();
           final brightPct = (bright * 100).round();
 
@@ -79,6 +91,8 @@ void showVolumeBrightnessSheet({
                       min: 0.0,
                       max: 1.0,
                       divisions: 100,
+                      onChangeStart: (_) => _draggingVolume = true,
+                      onChangeEnd: (_) => _draggingVolume = false,
                       onChanged: (v) {
                         setModalState(() => vol = v);
                         onVolumeChanged(v);
@@ -88,7 +102,7 @@ void showVolumeBrightnessSheet({
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [0.0, 0.25, 0.5, 0.75, 1.0].map((v) {
-                      final isSel = (vol - v).abs() < 0.05;
+                      final isSel = (vol - v).abs() < 0.011;
                       return _PresetPill(
                         label: v == 0.0 ? 'Mute' : '${(v * 100).round()}%',
                         selected: isSel,
@@ -158,7 +172,7 @@ void showVolumeBrightnessSheet({
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [0.25, 0.5, 0.75, 1.0].map((v) {
-                      final isSel = (bright - v).abs() < 0.05;
+                      final isSel = (bright - v).abs() < 0.011;
                       return _PresetPill(
                         label: '${(v * 100).round()}%',
                         selected: isSel,
@@ -177,6 +191,7 @@ void showVolumeBrightnessSheet({
             ),
           );
         },
+        ),
       );
     },
   );

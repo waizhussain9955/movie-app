@@ -179,7 +179,7 @@ class ProviderRegistry {
     return null;
   }
 
-  /// Searches every provider in parallel. Each provider gets a 30s timeout
+  /// Searches every provider in parallel. Each provider gets a 45s timeout
   /// (the HDHub4u sitemap fetch and the MLSBD WebView fetch can both take
   /// a while on a cold first search) and any per-provider error degrades
   /// to an empty list, so one dead provider never breaks the whole search.
@@ -189,7 +189,7 @@ class ProviderRegistry {
       all.map((p) => p
           .search(query)
           .timeout(
-            const Duration(seconds: 30),
+            const Duration(seconds: 45),
             onTimeout: () => <ProviderListing>[],
           )
           .catchError((_) => <ProviderListing>[])),

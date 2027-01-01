@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>StreamMax — Watch Movies & Series Online</title>
+<meta name="description" content="Watch movies, series, Hindi movies, Korean drama and cartoons online on StreamMax. No sign-up needed.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://image.tmdb.org">
+<link rel="preconnect" href="https://api.themoviedb.org">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css?v=20261227u">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#" data-nav="home" aria-label="StreamMax home">
+    <img class="brand-logo" src="../streammax_wordmark_logo.png" alt="StreamMax">
+  </a>
+
+  <nav class="topnav" aria-label="Main">
+    <button class="topnav-link active" data-nav="home">
+      <svg viewBox="0 0 24 24"><path d="M12 3 2.5 11h2.7v9.2h5.6v-6h2.4v6h5.6V11h2.7L12 3Z"/></svg>
+      Home
+    </button>
+    <button class="topnav-link" data-nav="movies">Movies</button>
+    <button class="topnav-link" data-nav="series">TV Shows</button>
+    <button class="topnav-link" data-nav="hindi">Hindi</button>
+    <button class="topnav-link" data-nav="korean">Korean Drama</button>
+    <button class="topnav-link" data-nav="cartoon">Cartoon</button>
+  </nav>
+
+  <div class="topbar-right">
+    <label class="searchbox">
+      <svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 1 0 4.6 13.3l4.7 4.7 1.7-1.7-4.7-4.7A7.5 7.5 0 0 0 10.5 3Zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Z"/></svg>
+      <input id="searchInput" type="search" placeholder="Search movies, series..." autocomplete="off">
+    </label>
+    <a class="download-btn" href="../">Download App</a>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <nav class="side-nav" aria-label="Sections">
+      <button class="side-link active" data-nav="home">
+        <svg viewBox="0 0 24 24"><path d="M12 3 2.5 11h2.7v9.2h5.6v-6h2.4v6h5.6V11h2.7L12 3Z"/></svg> Home
+      </button>
+      <button class="side-link" data-nav="movies">
+        <svg viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm3 2v3h2V6H7Zm0 5v3h2v-3H7Zm0 5v2h2v-2H7Zm10-10v3h2V6h-2Zm0 5v3h2v-3h-2Zm0 5v2h2v-2h-2Z"/></svg> Movies
+      </button>
+      <button class="side-link" data-nav="series">
+        <svg viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm5 13.5h6V20H9v-1.5Z"/></svg> TV Shows
+      </button>
+      <button class="side-link" data-nav="hindi">
+        <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm0 3.2 1 2.3 2.5.2-1.9 1.6.6 2.4L12 12.4l-2.2 1.3.6-2.4-1.9-1.6 2.5-.2 1-2.3Z"/></svg> Hindi Movies
+      </button>
+      <button class="side-link" data-nav="korean">
+        <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm-1 5.5c.8-.9 2-1.4 3.2-1.2-.3 1-.9 1.8-1.7 2.3.9.3 1.6 1 2 1.9-1 .3-2.1.1-3-.5.1 1-.3 2-1 2.7-.7-.7-1.1-1.7-1-2.7-.9.6-2 .8-3 .5.4-.9 1.1-1.6 2-1.9-.8-.5-1.4-1.3-1.7-2.3 1.2-.2 2.4.3 3.2 1.2Z"/></svg> Korean Drama
+      </button>
+      <button class="side-link" data-nav="cartoon">
+        <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20ZM8.5 9a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm7 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3ZM12 18a5 5 0 0 1-4.4-2.6l1.5-.9A3.4 3.4 0 0 0 12 16a3.4 3.4 0 0 0 2.9-1.5l1.5.9A5 5 0 0 1 12 18Z"/></svg> Cartoon
+      </button>
+      <button class="side-link" data-nav="trending">
+        <svg viewBox="0 0 24 24"><path d="M13.5 1.5s.8 3.2-.9 5.6C11 9.4 9 10.6 9 13a4.5 4.5 0 0 0 9 0c0-1.2-.5-2.3-1.2-3.3-.3 1-1 1.8-2 2.2.6-2.8-.3-6.9-1.3-10.4ZM12 22.5A7.5 7.5 0 0 1 4.5 15c0-3.4 2-5.4 3.7-7.2C9.8 6.2 11 4.6 11.3 2c2.9 2.3 4.2 5.4 4 8.4.8-.6 1.4-1.4 1.8-2.4 1.6 1.8 2.4 4.1 2.4 7A7.5 7.5 0 0 1 12 22.5Z"/></svg> Trending
+      </button>
+      <button class="side-link" data-nav="mylist">
+        <svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.7-9A5.4 5.4 0 0 1 12 6.2 5.4 5.4 0 0 1 21.7 12C19.5 16.4 12 21 12 21Z"/></svg> My List
+      </button>
+      <button class="side-link" data-nav="history">
+        <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 1-9.3 6H5a8 8 0 1 0 2.3-3.7L5 6.6V2.5h4.1L7 4.6A10 10 0 0 1 12 2Zm1 5h-2v6l5 3 1-1.7-4-2.3V7Z"/></svg> History
+      </button>
+      <a class="side-link" href="../guide.html">
+        <svg viewBox="0 0 24 24"><path d="M12 8.5A3.5 3.5 0 1 0 12 15.5 3.5 3.5 0 0 0 12 8.5Zm9.4 5.1 2-1.2-2-3.4-2.2.9a8.6 8.6 0 0 0-1.7-1L17.2 6H13l-.3 2.9a8.6 8.6 0 0 0-1.7 1l-2.2-.9-2 3.4 2 1.2a8.8 8.8 0 0 0 0 2L6.8 16.8l2 3.4 2.2-.9a8.6 8.6 0 0 0 1.7 1L13 23h4.2l.3-2.7a8.6 8.6 0 0 0 1.7-1l2.2.9 2-3.4-2-1.2a8.8 8.8 0 0 0 0-2Z" transform="scale(.92) translate(1 -1)"/></svg> Help Guide
+      </a>
+    </nav>
+
+    <div class="app-card">
+      <div class="app-card-icon">
+        <svg viewBox="0 0 24 24"><path d="M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm5 18.2a1.3 1.3 0 1 0 0-2.6 1.3 1.3 0 0 0 0 2.6Z"/></svg>
+      </div>
+      <h3>StreamMax App</h3>
+      <p>Watch on mobile and Android TV too, with downloads.</p>
+      <a class="app-card-btn" href="../">Get the App
+        <svg viewBox="0 0 24 24"><path d="M5 11h11.2l-4.6-4.6L13 5l7 7-7 7-1.4-1.4L16.2 13H5v-2Z"/></svg>
+      </a>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <section id="homeView">
+      <div class="hero" id="hero" aria-label="Featured">
+        <div class="hero-loading">Loading featured movies...</div>
+      </div>
+      <div id="rows"></div>
+      <div class="app-banner">
+        <div class="app-banner-left">
+          <span class="app-banner-icon">
+            <svg viewBox="0 0 24 24"><path d="M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm5 18.2a1.3 1.3 0 1 0 0-2.6 1.3 1.3 0 0 0 0 2.6Z"/></svg>
+          </span>
+          <div>
+            <h3>Watch Anywhere with StreamMax</h3>
+            <p>On your phone, Android TV and now on the web.</p>
+          </div>
+        </div>
+        <ul class="app-banner-points">
+          <li>Hindi dubbed movies</li>
+          <li>HD quality streaming</li>
+          <li>Downloads in the app</li>
+        </ul>
+        <a class="app-banner-btn" href="../">Download App
+          <svg viewBox="0 0 24 24"><path d="M5 11h11.2l-4.6-4.6L13 5l7 7-7 7-1.4-1.4L16.2 13H5v-2Z"/></svg>
+        </a>
+      </div>
+    </section>
+
+    <section id="gridView" hidden>
+      <div class="grid-head">
+        <h2 id="gridTitle">Movies</h2>
+        <p id="gridSub"></p>
+      </div>
+      <div class="grid" id="grid"></div>
+      <div class="grid-empty" id="gridEmpty" hidden></div>
+      <button class="load-more" id="loadMore" hidden>Load More</button>
+    </section>
+
+    <section id="detailsView" hidden></section>
+  </main>
+</div>
+
+<div id="webAdBanner" class="web-ad-banner" hidden></div>
+<footer class="footer">
+  <a class="brand footer-brand" href="#" data-nav="home">
+    <span class="brand-mark"><svg viewBox="0 0 24 24"><path d="M6 3.8v16.4c0 .9 1 1.5 1.8 1L21 13a1.2 1.2 0 0 0 0-2L7.8 2.8C7 2.3 6 2.9 6 3.8Z"/></svg></span>
+    <span>
+      <span class="brand-name">Stream<em>Max</em></span>
+      <small>Watch More. Live Better.</small>
+    </span>
+  </a>
+  <nav class="footer-links">
+    <a href="../guide.html">Help Guide</a>
+    <a href="../#faq">FAQ</a>
+    <a href="../terms.html">Terms of Service</a>
+    <a href="../privacy.html">Privacy Policy</a>
+    <a href="../">Download App</a>
+  </nav>
+  <p class="footer-copy">&copy; 2026 StreamMax. All rights reserved.</p>
+</footer>
+
+<nav class="bottom-nav" aria-label="Mobile">
+  <button class="bottom-link active" data-nav="home">
+    <svg viewBox="0 0 24 24"><path d="M12 3 2.5 11h2.7v9.2h5.6v-6h2.4v6h5.6V11h2.7L12 3Z"/></svg>Home
+  </button>
+  <button class="bottom-link" data-nav="movies">
+    <svg viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z"/></svg>Movies
+  </button>
+  <button class="bottom-link" data-nav="series">
+    <svg viewBox="0 0 24 24"><path d="M4 5h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></svg>Series
+  </button>
+  <button class="bottom-link" data-nav="mylist">
+    <svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.7-9A5.4 5.4 0 0 1 12 6.2 5.4 5.4 0 0 1 21.7 12C19.5 16.4 12 21 12 21Z"/></svg>My List
+  </button>
+  <button class="bottom-link" data-nav="history">
+    <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 1-9.3 6H5a8 8 0 1 0 2.3-3.7L5 6.6V2.5h4.1L7 4.6A10 10 0 0 1 12 2Zm1 5h-2v6l5 3 1-1.7-4-2.3V7Z"/></svg>History
+  </button>
+</nav>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js?v=20261227u"></script>
+</body>
+</html>

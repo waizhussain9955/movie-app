@@ -1,11 +1,94 @@
 import 'legal_screen.dart';
+import '../widgets/ads/publisher_ad_slot.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import '../models/movie.dart';
 import '../services/settings_service.dart';
 import '../services/update_service.dart';
 import '../services/watch_history_service.dart';
 import 'movie_detail_screen.dart';
+import 'server_test_screen.dart';
+
+/// Finding 110: history removal with an Undo snackbar, shared
+/// by the profile top-3 list and the full Watch History screen.
+Future<bool> confirmHistoryDelete(BuildContext context) async {
+  if (!SettingsService().isParentalEnabled) return true;
+  return ProfileTab.showVerifyPinDialog(context);
+}
+
+Future<void> removeHistoryWithUndo(BuildContext context, WatchEntry entry,
+    {bool alreadyVerified = false}) async {
+  // Finding 171: history delete is PIN-gated like settings.
+  if (!alreadyVerified && SettingsService().isParentalEnabled) {
+    final ok = await ProfileTab.showVerifyPinDialog(context);
+    if (!ok || !context.mounted) return;
+  }
+  WatchHistoryService().remove(entry.key);
+  ScaffoldMessenger.of(context).hideCurrentSnackBar();
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text('Removed "${entry.title}" from Watch History'),
+      backgroundColor: const Color(0xFF131720),
+      duration: const Duration(seconds: 4),
+      action: SnackBarAction(
+        label: 'Undo',
+        textColor: const Color(0xFFE50914),
+        onPressed: () => WatchHistoryService().restore(entry),
+      ),
+    ),
+  );
+}
+
+/// Finding 278: corrupt stored history used to be a dead end
+/// (empty list, Clear All disabled, saves blocked forever).
+/// This PIN-gated reset removes the corrupt data + its backup
+/// so history can start fresh without clearing all app data.
+Future<void> confirmResetCorruptHistory(BuildContext context) async {
+  if (SettingsService().isParentalEnabled) {
+    final verified = await ProfileTab.showVerifyPinDialog(context);
+    if (!verified || !context.mounted) return;
+  }
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: const Color(0xFF131720),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: const Text('Reset watch history?',
+          style: TextStyle(color: Colors.white, fontSize: 17)),
+      content: const Text(
+        'Saved watch history could not be read. Resetting removes '
+        'the unreadable data so resume and Continue Watching work '
+        'again. Downloads and settings are not affected.',
+        style: TextStyle(color: Color(0xFF9EA3AE), fontSize: 13),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFE50914)),
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Reset history',
+              style: TextStyle(color: Colors.white)),
+        ),
+      ],
+    ),
+  );
+  if (ok != true || !context.mounted) return;
+  final done = await WatchHistoryService().resetCorruptHistory();
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(done
+          ? 'Watch history reset. Resume will work again.'
+          : 'Could not reset watch history. Try again.'),
+      backgroundColor: const Color(0xFF131720),
+    ),
+  );
+}
 
 class ProfileTab extends StatelessWidget {
   const ProfileTab({super.key});
@@ -16,12 +99,16 @@ class ProfileTab extends StatelessWidget {
   Future<void> _openCastSheet(BuildContext context) async {
     showModalBottomSheet(
       context: context,
+      // Finding 81: landscape / large system font must scroll,
+      // not overflow and clip the options.
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF131720),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
+          child: Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -39,7 +126,7 @@ class ProfileTab extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               const Text(
-                'Native Google Cast SDK media routing is not bundled in this APK. You can stream smoothly on your Smart TV using Android Wireless Display / Screen Cast.',
+                'Google Cast is available inside the player (cast icon) for direct streams. For embed servers, use Android Wireless Display / Screen Cast below.',
                 style: TextStyle(color: Color(0xFFB0B7C3), fontSize: 13, height: 1.45),
               ),
               const SizedBox(height: 18),
@@ -75,6 +162,7 @@ class ProfileTab extends StatelessWidget {
               ),
             ],
           ),
+          ),
         ),
       ),
     );
@@ -85,7 +173,7 @@ class ProfileTab extends StatelessWidget {
       action();
       return;
     }
-    final ok = await _showVerifyPinDialog(context);
+    final ok = await showVerifyPinDialog(context);
     if (ok && context.mounted) {
       action();
     }
@@ -93,26 +181,30 @@ class ProfileTab extends StatelessWidget {
 
   void _showQualitySelector(BuildContext context) {
     final current = SettingsService().defaultQuality;
+    var busy = false; // Finding 122: double-tap guard.
     showModalBottomSheet(
       context: context,
+      // Finding 81: see cast sheet.
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF131720),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
+          child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Default Video Quality',
+                'Download Quality',
                 style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 6),
               const Text(
-                'Preferred playback resolution applied to compatible streams.',
+                'Preferred resolution for downloads. Playback quality is chosen by each server.',
                 style: TextStyle(color: Color(0xFF9EA3AE), fontSize: 12),
               ),
               const SizedBox(height: 14),
@@ -124,7 +216,13 @@ class ProfileTab extends StatelessWidget {
                       ? const Color(0xFFE50914).withValues(alpha: 0.14)
                       : const Color(0xFF1A1F2C),
                   title: Text(
-                    q == 'Auto' ? 'Auto (Adaptive Bitrate)' : '$q HD',
+                    q == 'Auto'
+                        ? 'Auto (Adaptive Bitrate)'
+                        : q == '1080p'
+                            ? '1080p Full HD'
+                            : q == '720p'
+                                ? '720p HD'
+                                : '480p SD',
                     style: TextStyle(
                       color: Colors.white,
                       fontWeight: selected ? FontWeight.bold : FontWeight.w500,
@@ -135,22 +233,38 @@ class ProfileTab extends StatelessWidget {
                       ? const Icon(Icons.check_circle_rounded, color: Color(0xFFE50914))
                       : const Icon(Icons.radio_button_unchecked, color: Colors.white30),
                   onTap: () async {
-                    await SettingsService().setDefaultQuality(q);
-                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (busy) return;
+                    busy = true;
+                    final saved =
+                        await SettingsService().setDefaultQuality(q);
+                    if (!saved && ctx.mounted) {
+                      ScaffoldMessenger.of(ctx).showSnackBar(
+                        const SnackBar(
+                            content: Text('Could not save quality')),
+                      );
+                    }
+                    if (ctx.mounted &&
+                        (ModalRoute.of(ctx)?.isCurrent ?? false)) {
+                      Navigator.pop(ctx);
+                    }
                   },
                 );
               }).expand((w) => [w, const SizedBox(height: 8)]),
             ],
+          ),
           ),
         ),
       ),
     );
   }
 
-  Future<bool> _showVerifyPinDialog(BuildContext context) async {
+  static Future<bool> showVerifyPinDialog(BuildContext context) async {
     final controller = TextEditingController();
     String? error;
-    final res = await showDialog<bool>(
+    var busy = false; // Finding 122.
+    bool? res;
+    try {
+      res = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -185,12 +299,42 @@ class ProfileTab extends StatelessWidget {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE50914)),
               onPressed: () async {
-                final valid = await SettingsService().verifyParentalPin(controller.text);
+                if (busy) return;
+                busy = true;
+                try {
+                // Finding 82: persisted lockout after repeated
+                // wrong PINs; tell the user how long to wait
+                // instead of letting them keep guessing.
+                // Empty/short entry is a mistap, not a guess:
+                // never let it burn the lockout budget.
+                if (controller.text.trim().length < 4) {
+                  setDialogState(() => error = 'Enter 4-6 digit PIN');
+                  return;
+                }
+                final settings = SettingsService();
+                var wait = await settings.pinLockoutRemaining();
+                if (!ctx.mounted) return;
+                if (wait > Duration.zero) {
+                  setDialogState(() => error =
+                      'Too many attempts. Try again in ${wait.inSeconds + 1}s');
+                  return;
+                }
+                final valid =
+                    await settings.verifyParentalPin(controller.text);
                 if (!ctx.mounted) return;
                 if (valid) {
-                  Navigator.pop(ctx, true);
+                  if (ModalRoute.of(ctx)?.isCurrent ?? false) {
+                    Navigator.pop(ctx, true);
+                  }
                 } else {
-                  setDialogState(() => error = 'Incorrect PIN');
+                  wait = await settings.pinLockoutRemaining();
+                  if (!ctx.mounted) return;
+                  setDialogState(() => error = wait > Duration.zero
+                      ? 'Too many attempts. Try again in ${wait.inSeconds + 1}s'
+                      : 'Incorrect PIN');
+                }
+                } finally {
+                  busy = false;
                 }
               },
               child: const Text('Verify', style: TextStyle(color: Colors.white)),
@@ -198,7 +342,11 @@ class ProfileTab extends StatelessWidget {
           ],
         ),
       ),
-    );
+      );
+    } finally {
+      // Finding 70: dialog controllers must not leak.
+      controller.dispose();
+    }
     return res ?? false;
   }
 
@@ -208,7 +356,9 @@ class ProfileTab extends StatelessWidget {
       final pinCtrl = TextEditingController();
       final confirmCtrl = TextEditingController();
       String? error;
-      await showDialog<void>(
+      var busy = false; // Finding 122.
+      try {
+        await showDialog<void>(
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setDialogState) => AlertDialog(
@@ -226,6 +376,10 @@ class ProfileTab extends StatelessWidget {
                 TextField(
                   controller: pinCtrl,
                   keyboardType: TextInputType.number,
+                  // Finding 109: digits only, no sign via paste.
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                  ],
                   obscureText: true,
                   maxLength: 6,
                   style: const TextStyle(color: Colors.white),
@@ -241,6 +395,9 @@ class ProfileTab extends StatelessWidget {
                 TextField(
                   controller: confirmCtrl,
                   keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                  ],
                   obscureText: true,
                   maxLength: 6,
                   style: const TextStyle(color: Colors.white),
@@ -263,8 +420,11 @@ class ProfileTab extends StatelessWidget {
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFE50914)),
                 onPressed: () async {
-                  if (pinCtrl.text.trim().length < 4) {
-                    setDialogState(() => error = 'Enter at least 4 digits');
+                  if (busy) return;
+                  busy = true;
+                  try {
+                  if (!RegExp(r'^\d{4,6}$').hasMatch(pinCtrl.text.trim())) {
+                    setDialogState(() => error = 'Enter 4-6 digits only');
                     return;
                   }
                   if (pinCtrl.text.trim() != confirmCtrl.text.trim()) {
@@ -282,7 +442,14 @@ class ProfileTab extends StatelessWidget {
                       ),
                     );
                   } else {
-                    setDialogState(() => error = 'Digits only (4-6 digits)');
+                    // Save was not confirmed (finding 58): never
+                    // claim the PIN is on when it may not be stored.
+                    setDialogState(
+                      () => error = 'Could not save PIN, please try again',
+                    );
+                  }
+                  } finally {
+                    busy = false;
                   }
                 },
                 child: const Text('Enable PIN', style: TextStyle(color: Colors.white)),
@@ -290,19 +457,27 @@ class ProfileTab extends StatelessWidget {
             ],
           ),
         ),
-      );
+        );
+      } finally {
+        // Finding 70: dialog controllers must not leak.
+        pinCtrl.dispose();
+        confirmCtrl.dispose();
+      }
       return;
     }
 
     // Already enabled -> Verify PIN to disable or reset
     showModalBottomSheet(
       context: context,
+      // Finding 81: see cast sheet.
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF131720),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
+          child: Padding(
           padding: const EdgeInsets.all(18),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -318,14 +493,19 @@ class ProfileTab extends StatelessWidget {
                 subtitle: const Text('Requires current PIN verification', style: TextStyle(color: Color(0xFF9EA3AE), fontSize: 12)),
                 onTap: () async {
                   Navigator.pop(ctx);
-                  final verified = await _showVerifyPinDialog(context);
+                  final verified = await showVerifyPinDialog(context);
                   if (verified) {
-                    await SettingsService().resetParentalPin();
+                    final done =
+                        await SettingsService().resetParentalPin();
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Parental Control disabled.'),
-                          backgroundColor: Color(0xFF131720),
+                        SnackBar(
+                          content: Text(
+                            done
+                                ? 'Parental Control disabled.'
+                                : 'Could not remove PIN, please try again',
+                          ),
+                          backgroundColor: const Color(0xFF131720),
                         ),
                       );
                     }
@@ -335,9 +515,11 @@ class ProfileTab extends StatelessWidget {
               ListTile(
                 leading: const Icon(Icons.restart_alt_rounded, color: Colors.amber),
                 title: const Text('Reset PIN', style: TextStyle(color: Colors.white)),
-                subtitle: const Text('Clears existing PIN after confirmation', style: TextStyle(color: Color(0xFF9EA3AE), fontSize: 12)),
+                subtitle: const Text('Requires current PIN verification', style: TextStyle(color: Color(0xFF9EA3AE), fontSize: 12)),
                 onTap: () async {
                   Navigator.pop(ctx);
+                  final verified = await showVerifyPinDialog(context);
+                  if (!verified || !context.mounted) return;
                   final confirm = await showDialog<bool>(
                     context: context,
                     builder: (dCtx) => AlertDialog(
@@ -361,12 +543,17 @@ class ProfileTab extends StatelessWidget {
                     ),
                   );
                   if (confirm == true) {
-                    await SettingsService().resetParentalPin();
+                    final done =
+                        await SettingsService().resetParentalPin();
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Parental PIN has been reset.'),
-                          backgroundColor: Color(0xFF131720),
+                        SnackBar(
+                          content: Text(
+                            done
+                                ? 'Parental PIN has been reset.'
+                                : 'Could not reset PIN, please try again',
+                          ),
+                          backgroundColor: const Color(0xFF131720),
                         ),
                       );
                     }
@@ -374,6 +561,7 @@ class ProfileTab extends StatelessWidget {
                 },
               ),
             ],
+          ),
           ),
         ),
       ),
@@ -392,6 +580,7 @@ class ProfileTab extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          const PublisherAdSlot(placement: 'profile'),
           ValueListenableBuilder<String>(
             valueListenable: settings.profileNameNotifier,
             builder: (context, name, _) =>
@@ -399,18 +588,37 @@ class ProfileTab extends StatelessWidget {
               valueListenable: settings.profileColorNotifier,
               builder: (context, color, __) => Column(
                 children: [
-                  GestureDetector(
-                    onTap: () => _showEditProfileDialog(context),
+                  Semantics(
+                    // Finding 83: TalkBack must hear this is the
+                    // edit-profile button, not just a letter/icon.
+                    button: true,
+                    label: 'Edit profile',
+                    onTap: () => _openProtectedAction(
+                        context, () => _showEditProfileDialog(context)),
+                    child: ExcludeSemantics(
+                      child: GestureDetector(
+                    onTap: () => _openProtectedAction(
+                        context, () => _showEditProfileDialog(context)),
                     child: Stack(
                       children: [
                         CircleAvatar(
                           radius: 40,
                           backgroundColor: Color(color),
-                          child: name.trim().isEmpty
+                          // Finding 129: emoji/flag/symbol-first
+                          // names get the person icon, never a
+                          // broken surrogate glyph.
+                          child: name.trim().isEmpty ||
+                                  !RegExp(r'^[\p{L}\p{N}]', unicode: true)
+                                      .hasMatch(name.trim())
                               ? const Icon(Icons.person,
                                   size: 48, color: Colors.white)
                               : Text(
-                                  name.trim()[0].toUpperCase(),
+                                  String.fromCharCode(
+                                          name.trim().runes.first)
+                                      .toUpperCase(),
+                                  // Finding 81: fixed-radius circle;
+                                  // a 2x system font would spill out.
+                                  textScaler: const TextScaler.linear(1.0),
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 36,
@@ -430,6 +638,8 @@ class ProfileTab extends StatelessWidget {
                         ),
                       ],
                     ),
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 12),
                   Text(
@@ -445,9 +655,29 @@ class ProfileTab extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           Center(
-            child: Text(
-              'App Version: v${UpdateService.currentVersion} (Code ${UpdateService.currentVersionCode})',
-              style: TextStyle(color: Colors.grey[500], fontSize: 12),
+            // Finding 244: long-pressing the version is the only
+            // way to unlock the hidden Server Test tile below
+            // (session-only). Normal users never see it.
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onLongPress: () {
+                if (ServerTestScreen.unlocked.value) return;
+                ServerTestScreen.unlocked.value = true;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Server Test unlocked for this session'),
+                    backgroundColor: Color(0xFF131720),
+                  ),
+                );
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 12, vertical: 6),
+                child: Text(
+                  'App Version: v${UpdateService.currentVersion} (Code ${UpdateService.currentVersionCode})',
+                  style: TextStyle(color: Colors.grey[500], fontSize: 12),
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 28),
@@ -457,20 +687,44 @@ class ProfileTab extends StatelessWidget {
             'Check for Updates',
             'Current version: v${UpdateService.currentVersion} (Tap to check)',
             onTap: () => UpdateService().checkUpdate(context, silent: false),
-            iconColor: const Color(0xFF00E676),
+            iconColor: const Color(0xFF34C759),
+          ),
+          // Finding 244: hidden until unlocked (see version
+          // long-press above); never shown to normal users.
+          ValueListenableBuilder<bool>(
+            valueListenable: ServerTestScreen.unlocked,
+            builder: (context, unlocked, _) => unlocked
+                ? _buildSettingTile(
+                    Icons.speed_rounded,
+                    'Server Test (TEST)',
+                    'Naye servers phone par test karo',
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const ServerTestScreen(),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
           ),
           _buildSettingTile(
             Icons.cast_rounded,
             'Cast to Smart TV',
-            'Open Wireless Display / Android Screen Cast',
+            'Player mein cast icon, ya Wireless Display',
             onTap: () => _openCastSheet(context),
           ),
           ValueListenableBuilder<String>(
             valueListenable: settings.defaultQualityNotifier,
             builder: (context, quality, _) => _buildSettingTile(
               Icons.high_quality_rounded,
-              'Default Video Quality',
-              quality == 'Auto' ? 'Auto (Adaptive)' : '$quality Full HD',
+              'Download Quality',
+              quality == 'Auto'
+                  ? 'Auto (Adaptive)'
+                  : quality == '1080p'
+                      ? '1080p Full HD'
+                      : quality == '720p'
+                          ? '720p HD'
+                          : '480p SD',
               onTap: () => _openProtectedAction(context, () => _showQualitySelector(context)),
             ),
           ),
@@ -497,7 +751,16 @@ class ProfileTab extends StatelessWidget {
                 value: wifiOnly,
                 onChanged: (val) => _openProtectedAction(
                   context,
-                  () => settings.setWifiOnlyDownload(val),
+                  () async {
+                    final saved =
+                        await settings.setWifiOnlyDownload(val);
+                    if (!saved && context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                            content: Text('Could not save setting')),
+                      );
+                    }
+                  },
                 ),
               ),
             ),
@@ -508,7 +771,7 @@ class ProfileTab extends StatelessWidget {
               parentalOn ? Icons.lock_rounded : Icons.lock_outline_rounded,
               'Parental Control (PIN Lock)',
               parentalOn ? 'Enabled (PIN protected)' : 'Disabled — Tap to set PIN',
-              iconColor: parentalOn ? const Color(0xFF00E676) : const Color(0xFFE50914),
+              iconColor: parentalOn ? const Color(0xFF34C759) : const Color(0xFFE50914),
               onTap: () => _showParentalSheet(context),
             ),
           ),
@@ -560,16 +823,22 @@ class ProfileTab extends StatelessWidget {
   }
 
 
-
   Future<void> _showEditProfileDialog(BuildContext context) async {
     final settings = SettingsService();
     final nameCtrl = TextEditingController(text: settings.profileName);
     var selectedColor = settings.profileColor;
+    var busy = false; // Finding 122.
     const colors = [
       0xFFE50914, 0xFF7B1FA2, 0xFF1976D2, 0xFF00897B,
       0xFFF57C00, 0xFFC2185B, 0xFF455A64, 0xFF6D4C41,
     ];
-    await showDialog<void>(
+    // Finding 83: spoken names for the colour swatches.
+    const colorNames = [
+      'Red', 'Purple', 'Blue', 'Teal',
+      'Orange', 'Pink', 'Blue grey', 'Brown',
+    ];
+    try {
+      await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -602,20 +871,41 @@ class ProfileTab extends StatelessWidget {
               Wrap(
                 spacing: 10,
                 runSpacing: 10,
-                children: colors
-                    .map((c) => GestureDetector(
-                          onTap: () =>
-                              setDialogState(() => selectedColor = c),
-                          child: CircleAvatar(
-                            radius: 18,
-                            backgroundColor: Color(c),
-                            child: selectedColor == c
-                                ? const Icon(Icons.check_rounded,
-                                    color: Colors.white, size: 18)
-                                : null,
+                children: colors.asMap().entries.map((entry) {
+                  final c = entry.value;
+                  final selected = selectedColor == c;
+                  // Finding 83: label + selected state for
+                  // TalkBack, and a 48dp hit area (the visible
+                  // circle stays 36dp).
+                  return Semantics(
+                    button: true,
+                    selected: selected,
+                    label: 'Avatar colour ${colorNames[entry.key]}',
+                    onTap: () =>
+                        setDialogState(() => selectedColor = c),
+                    child: ExcludeSemantics(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () =>
+                            setDialogState(() => selectedColor = c),
+                        child: SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: Center(
+                            child: CircleAvatar(
+                              radius: 18,
+                              backgroundColor: Color(c),
+                              child: selected
+                                  ? const Icon(Icons.check_rounded,
+                                      color: Colors.white, size: 18)
+                                  : null,
+                            ),
                           ),
-                        ))
-                    .toList(),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
               ),
             ],
           ),
@@ -629,8 +919,25 @@ class ProfileTab extends StatelessWidget {
               style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFE50914)),
               onPressed: () async {
-                await settings.setProfile(nameCtrl.text, selectedColor);
-                if (ctx.mounted) Navigator.pop(ctx);
+                if (busy) return;
+                busy = true;
+                try {
+                  final saved = await settings.setProfile(
+                      nameCtrl.text, selectedColor);
+                  if (!saved && ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(
+                      const SnackBar(
+                          content: Text('Could not save profile')),
+                    );
+                    return;
+                  }
+                  if (ctx.mounted &&
+                      (ModalRoute.of(ctx)?.isCurrent ?? false)) {
+                    Navigator.pop(ctx);
+                  }
+                } finally {
+                  busy = false;
+                }
               },
               child:
                   const Text('Save', style: TextStyle(color: Colors.white)),
@@ -638,7 +945,11 @@ class ProfileTab extends StatelessWidget {
           ],
         ),
       ),
-    );
+      );
+    } finally {
+      // Finding 70: dialog controllers must not leak.
+      nameCtrl.dispose();
+    }
   }
 
   // ── Watch History (local resume entries) ────────────────────────────
@@ -647,7 +958,7 @@ class ProfileTab extends StatelessWidget {
       valueListenable: WatchHistoryService().revision,
       builder: (context, _, __) {
         return FutureBuilder<List<WatchEntry>>(
-          future: WatchHistoryService().getAll(),
+          future: WatchHistoryService().getAllFuture(),
           builder: (context, snapshot) {
             final entries = snapshot.data ?? const <WatchEntry>[];
             return Column(
@@ -665,7 +976,8 @@ class ProfileTab extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (entries.isNotEmpty)
+                    if (entries.isNotEmpty ||
+                        WatchHistoryService().loadFailed)
                       TextButton(
                         onPressed: () => Navigator.push(
                           context,
@@ -682,7 +994,38 @@ class ProfileTab extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 8),
-                if (entries.isEmpty)
+                if (entries.isEmpty && WatchHistoryService().loadFailed)
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 16),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF131720),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFF202634)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Watch history could not be read. Reset it '
+                          'so resume works again.',
+                          style: TextStyle(
+                              color: Color(0xFF9EA3AE), fontSize: 12.5),
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: () =>
+                              confirmResetCorruptHistory(context),
+                          child: const Text('Reset history',
+                              style: TextStyle(
+                                  color: Color(0xFFE50914),
+                                  fontSize: 12.5)),
+                        ),
+                      ],
+                    ),
+                  )
+                else if (entries.isEmpty)
                   Container(
                     width: double.infinity,
                     margin: const EdgeInsets.only(bottom: 16),
@@ -714,8 +1057,10 @@ class ProfileTab extends StatelessWidget {
                           child: const Icon(Icons.delete_rounded,
                               color: Colors.white),
                         ),
+                        confirmDismiss: (_) => confirmHistoryDelete(context),
                         onDismissed: (_) =>
-                            WatchHistoryService().remove(entry.key),
+                            removeHistoryWithUndo(context, entry,
+                                alreadyVerified: true),
                         child: Container(
                           margin: const EdgeInsets.only(bottom: 10),
                           decoration: BoxDecoration(
@@ -732,7 +1077,9 @@ class ProfileTab extends StatelessWidget {
                               child: entry.posterUrl != null &&
                                       entry.posterUrl!.isNotEmpty
                                   ? CachedNetworkImage(
-                                      imageUrl: entry.posterUrl!,
+                                      imageUrl: tmdbResizedUrl(
+                                          entry.posterUrl!, 'w185'),
+                                      memCacheWidth: 150,
                                       width: 42,
                                       height: 60,
                                       fit: BoxFit.cover,
@@ -801,14 +1148,18 @@ class ProfileTab extends StatelessWidget {
                             trailing: IconButton(
                               icon: const Icon(Icons.close_rounded,
                                   color: Color(0xFF7E8695), size: 20),
-                              onPressed: () => WatchHistoryService()
-                                  .remove(entry.key),
+                              tooltip: 'Remove from history',
+                              // Finding 277: same PIN + Undo path as
+                              // swipe / full-screen delete.
+                              onPressed: () =>
+                                  removeHistoryWithUndo(context, entry),
                             ),
                             onTap: () => Navigator.push(
                               context,
                               MaterialPageRoute(
                                 builder: (_) => MovieDetailScreen(
-                                    movie: entry.toMovie()),
+                                    movie: entry.toMovie(),
+                                    resumeEntry: entry),
                               ),
                             ),
                           ),
@@ -854,6 +1205,11 @@ class WatchHistoryScreen extends StatelessWidget {
   const WatchHistoryScreen({super.key});
 
   Future<void> _confirmClear(BuildContext context) async {
+    // Finding 171: clear-all is PIN-gated.
+    if (SettingsService().isParentalEnabled) {
+      final verified = await ProfileTab.showVerifyPinDialog(context);
+      if (!verified || !context.mounted) return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -896,9 +1252,12 @@ class WatchHistoryScreen extends StatelessWidget {
             valueListenable: WatchHistoryService().revision,
             builder: (context, _, __) =>
                 FutureBuilder<List<WatchEntry>>(
-              future: WatchHistoryService().getAll(),
+              future: WatchHistoryService().getAllFuture(),
               builder: (context, snapshot) {
-                final has = (snapshot.data ?? const []).isNotEmpty;
+                // Finding 278: Clear all must stay reachable when
+                // history is corrupt (entries read as empty).
+                final has = (snapshot.data ?? const []).isNotEmpty ||
+                    WatchHistoryService().loadFailed;
                 return TextButton(
                   onPressed: has ? () => _confirmClear(context) : null,
                   child: Text(
@@ -919,9 +1278,37 @@ class WatchHistoryScreen extends StatelessWidget {
       body: ValueListenableBuilder<int>(
         valueListenable: WatchHistoryService().revision,
         builder: (context, _, __) => FutureBuilder<List<WatchEntry>>(
-          future: WatchHistoryService().getAll(),
+          future: WatchHistoryService().getAllFuture(),
           builder: (context, snapshot) {
             final entries = snapshot.data ?? const <WatchEntry>[];
+            if (entries.isEmpty && WatchHistoryService().loadFailed) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Watch history could not be read. Reset it '
+                        'so resume and Continue Watching work again.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            color: Color(0xFF9EA3AE), fontSize: 13),
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFE50914)),
+                        onPressed: () =>
+                            confirmResetCorruptHistory(context),
+                        child: const Text('Reset history',
+                            style: TextStyle(color: Colors.white)),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
             if (entries.isEmpty) {
               return const Center(
                 child: Padding(
@@ -954,8 +1341,10 @@ class WatchHistoryScreen extends StatelessWidget {
                     child: const Icon(Icons.delete_rounded,
                         color: Colors.white),
                   ),
-                  onDismissed: (_) =>
-                      WatchHistoryService().remove(entry.key),
+                  confirmDismiss: (_) => confirmHistoryDelete(context),
+                        onDismissed: (_) =>
+                      removeHistoryWithUndo(context, entry,
+                          alreadyVerified: true),
                   child: Container(
                     margin: const EdgeInsets.only(bottom: 10),
                     decoration: BoxDecoration(
@@ -971,7 +1360,9 @@ class WatchHistoryScreen extends StatelessWidget {
                         child: entry.posterUrl != null &&
                                 entry.posterUrl!.isNotEmpty
                             ? CachedNetworkImage(
-                                imageUrl: entry.posterUrl!,
+                                imageUrl: tmdbResizedUrl(
+                                    entry.posterUrl!, 'w185'),
+                                memCacheWidth: 150,
                                 width: 42,
                                 height: 60,
                                 fit: BoxFit.cover,
@@ -1033,14 +1424,17 @@ class WatchHistoryScreen extends StatelessWidget {
                       trailing: IconButton(
                         icon: const Icon(Icons.close_rounded,
                             color: Color(0xFF7E8695), size: 20),
+                        tooltip: 'Remove from history',
                         onPressed: () =>
-                            WatchHistoryService().remove(entry.key),
+                            removeHistoryWithUndo(context, entry),
                       ),
                       onTap: () => Navigator.push(
                         context,
                         MaterialPageRoute(
                           builder: (_) =>
-                              MovieDetailScreen(movie: entry.toMovie()),
+                              MovieDetailScreen(
+                                  movie: entry.toMovie(),
+                                  resumeEntry: entry),
                         ),
                       ),
                     ),

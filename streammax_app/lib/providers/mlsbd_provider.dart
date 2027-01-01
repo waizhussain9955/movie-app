@@ -1,5 +1,6 @@
 import 'package:http/http.dart' as http;
 
+import 'mlsbd_match_logic.dart';
 import 'provider.dart';
 
 /// MLSBD (mlsbd.co) — WordPress download index with the best dual-audio
@@ -72,13 +73,15 @@ class MlsbdProvider implements ContentProvider {
         '$_base/?s=${Uri.encodeQueryComponent(query.trim())}';
     final html = await _fetchHtml(url);
     if (html == null) return [];
-    return _parseSearchPage(html);
+    return _parseSearchPage(html, query);
   }
 
   /// Post titles sit in headings that link to the post page. Keep only
-  /// anchors whose text carries a year in parens AND mentions Dual Audio
-  /// or Hindi — that is exactly the dual-audio catalogue this feature is for.
-  List<ProviderListing> _parseSearchPage(String html) {
+  /// dual-audio/Hindi anchors that are real posts for this query
+  /// (finding 61): taxonomy links (category/tag/page/author/genre) and
+  /// unrelated sidebar posts whose title does not match the query are
+  /// dropped by [mlsbdListingMatchesQuery].
+  List<ProviderListing> _parseSearchPage(String html, String query) {
     final results = <ProviderListing>[];
     final seen = <String>{};
     final anchorRe = RegExp(
@@ -87,16 +90,16 @@ class MlsbdProvider implements ContentProvider {
       dotAll: true,
     );
     for (final m in anchorRe.allMatches(html)) {
-      final rawHref = m.group(1)!;
+      final rawHref = decodeHtmlEntities(m.group(1)!);
       final href =
           rawHref.startsWith('http') ? rawHref : '$_base$rawHref';
       final text = stripHtmlTags(m.group(2)!);
       if (text.isEmpty || text.length < 5) continue;
-      if (href.endsWith('/category/') || href.contains('/tag/') || href.contains('/page/')) {
-        continue;
-      }
       final lower = text.toLowerCase();
       if (!lower.contains('dual audio') && !lower.contains('hindi')) {
+        continue;
+      }
+      if (!mlsbdListingMatchesQuery(query: query, title: text, href: href)) {
         continue;
       }
       if (!seen.add(href)) continue;
@@ -129,7 +132,7 @@ class MlsbdProvider implements ContentProvider {
       dotAll: true,
     );
     for (final m in anchorRe.allMatches(html)) {
-      final href = m.group(1)!;
+      final href = decodeHtmlEntities(m.group(1)!); // Finding 216
       final text = stripHtmlTags(m.group(2)!);
       final lowerText = text.toLowerCase();
       if (href.contains('savelinks')) {

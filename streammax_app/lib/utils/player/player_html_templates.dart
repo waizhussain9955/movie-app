@@ -114,7 +114,11 @@ class PlayerHtmlTemplates {
   <script>
     var v = document.getElementById('vPlayer');
     var m3u8 = '$safeJsUrl';
+    var netRetries = 0;
+    var mediaRecovers = 0;
     v.addEventListener('playing', function() {
+      netRetries = 0;
+      mediaRecovers = 0;
       if (window.StreamMaxBridge) window.StreamMaxBridge.postMessage('PLAYBACK_STARTED');
     });
     v.addEventListener('error', function() {
@@ -132,9 +136,27 @@ class PlayerHtmlTemplates {
       });
       hls.loadSource(m3u8);
       hls.attachMedia(v);
-      hls.on(Hls.Events.MANIFEST_PARSED, tryStartPlay);
+      hls.on(Hls.Events.MANIFEST_PARSED, function() {
+        netRetries = 0;
+        mediaRecovers = 0;
+        tryStartPlay();
+      });
+      // Finding 79: bounded recovery. Fatal network errors retry
+      // startLoad() up to 3 times with backoff, fatal media errors
+      // recoverMediaError() up to 3 times; after that the failure
+      // is reported instead of looping forever. Counters reset on
+      // manifest parsed / playing (real success).
       hls.on(Hls.Events.ERROR, function(evt, data) {
-        if (data && data.fatal) {
+        if (!data || !data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 3) {
+          netRetries++;
+          setTimeout(function() { try { hls.startLoad(); } catch (e) {} },
+            1000 * netRetries);
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+            mediaRecovers < 3) {
+          mediaRecovers++;
+          try { hls.recoverMediaError(); } catch (e) {}
+        } else {
           if (window.StreamMaxBridge) window.StreamMaxBridge.postMessage('STREAM_ERROR:Offline HLS playback failure');
         }
       });
@@ -461,7 +483,11 @@ class PlayerHtmlTemplates {
       }
     }
 
+    var netRetries = 0;
+    var mediaRecovers = 0;
     video.addEventListener('playing', function() {
+      netRetries = 0;
+      mediaRecovers = 0;
       if (playOverlay) playOverlay.classList.add('hidden');
       if (window.StreamMaxBridge) window.StreamMaxBridge.postMessage('PLAYBACK_STARTED');
     });
@@ -503,17 +529,28 @@ class PlayerHtmlTemplates {
         container.innerHTML = '<div style="color:#9ea3ae;font-size:13px;">Single audio track active</div>';
         return;
       }
-      var html = '';
+      // Finding 80: track names come from the remote playlist, so
+      // they are inserted with textContent only — never innerHTML,
+      // where a crafted NAME could inject markup into the player.
+      container.textContent = '';
       for (var i = 0; i < hls.audioTracks.length; i++) {
         var tr = hls.audioTracks[i];
         var label = tr.name || tr.lang || ('Audio ' + (i + 1));
-        var selected = (i === hls.audioTrack) ? 'selected' : '';
-        html += '<div class="track-item ' + selected + '" onclick="selectAudio(' + i + ')">' +
-          '<span>' + label + '</span>' +
-          (selected ? '<span style="color:#e50914;">Active</span>' : '') +
-        '</div>';
+        var selected = (i === hls.audioTrack);
+        var item = document.createElement('div');
+        item.className = 'track-item' + (selected ? ' selected' : '');
+        item.setAttribute('onclick', 'selectAudio(' + i + ')');
+        var nameSpan = document.createElement('span');
+        nameSpan.textContent = label;
+        item.appendChild(nameSpan);
+        if (selected) {
+          var activeSpan = document.createElement('span');
+          activeSpan.style.color = '#e50914';
+          activeSpan.textContent = 'Active';
+          item.appendChild(activeSpan);
+        }
+        container.appendChild(item);
       }
-      container.innerHTML = html;
     }
 
     function selectAudio(idx) {
@@ -526,16 +563,28 @@ class PlayerHtmlTemplates {
       showToast('Switched to ' + name);
     }
 
+    // Finding 154: exact lang-code / word-boundary name match.
+    function langMatches(track, p) {
+      var lang = (track.lang || '').toLowerCase();
+      var name = (track.name || '').toLowerCase();
+      var codes = {hin:['hi','hin','hindi'], eng:['en','eng','english'], spa:['es','spa','spanish']};
+      var want = codes[p] || [p];
+      for (var k = 0; k < want.length; k++) {
+        if (lang === want[k] || lang.indexOf(want[k] + '-') === 0) return true;
+        if (new RegExp('\\b' + want[k] + '\\b').test(name)) return true;
+      }
+      return false;
+    }
     window.selectAudioByLang = function(prefix) {
-      if (!hls || !hls.audioTracks) return;
+      if (!hls || !hls.audioTracks) return false;
       var p = (prefix || '').toLowerCase();
       for (var i = 0; i < hls.audioTracks.length; i++) {
-        var n = ((hls.audioTracks[i].name || '') + ' ' + (hls.audioTracks[i].lang || '')).toLowerCase();
-        if (n.includes(p)) {
+        if (langMatches(hls.audioTracks[i], p)) {
           selectAudio(i);
-          return;
+          return true;
         }
       }
+      return false;
     };
 
     function tryStartPlay() {
@@ -562,14 +611,15 @@ class PlayerHtmlTemplates {
       hls.loadSource(m3u8);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, function() {
+        netRetries = 0;
+        mediaRecovers = 0;
         tryStartPlay();
       });
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, function(evt, data) {
         var tracks = data.audioTracks || [];
         if (tracks.length > 0 && preferHindi) {
           for (var i = 0; i < tracks.length; i++) {
-            var n = ((tracks[i].name || '') + ' ' + (tracks[i].lang || '')).toLowerCase();
-            if (n.includes('hi') || n.includes('hindi')) {
+            if (langMatches(tracks[i], 'hin')) {
               hls.audioTrack = i;
               document.getElementById('currentAudioName').innerText = tracks[i].name || 'Hindi';
               break;
@@ -577,18 +627,29 @@ class PlayerHtmlTemplates {
           }
         }
       });
+      // Finding 79: bounded recovery. A fatal network error used
+      // to fail the server instantly (one CDN hiccup = fallback)
+      // and a fatal media error recovered forever. Now: network
+      // retries startLoad() up to 3 times with backoff, media
+      // recovers up to 3 times, then STREAM_ERROR so the app can
+      // fall back. Counters reset on manifest parsed / playing.
       hls.on(Hls.Events.ERROR, function(evt, data) {
-        if (data && data.fatal) {
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            if (window.StreamMaxBridge) {
-              window.StreamMaxBridge.postMessage('STREAM_ERROR:HLS network manifest failure');
-            }
-          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
-          } else {
-            if (window.StreamMaxBridge) {
-              window.StreamMaxBridge.postMessage('STREAM_ERROR:HLS playback failure');
-            }
+        if (!data || !data.fatal) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 3) {
+          netRetries++;
+          setTimeout(function() { try { hls.startLoad(); } catch (e) {} },
+            1000 * netRetries);
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+            mediaRecovers < 3) {
+          mediaRecovers++;
+          try { hls.recoverMediaError(); } catch (e) {}
+        } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          if (window.StreamMaxBridge) {
+            window.StreamMaxBridge.postMessage('STREAM_ERROR:HLS network manifest failure');
+          }
+        } else {
+          if (window.StreamMaxBridge) {
+            window.StreamMaxBridge.postMessage('STREAM_ERROR:HLS playback failure');
           }
         }
       });

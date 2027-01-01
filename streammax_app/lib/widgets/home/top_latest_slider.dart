@@ -24,17 +24,40 @@ class TopLatestMoviesSlider extends StatefulWidget {
   State<TopLatestMoviesSlider> createState() => _TopLatestMoviesSliderState();
 }
 
-class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider> {
+class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider>
+    with WidgetsBindingObserver {
   late final PageController _pageController;
   int _currentIndex = 0;
   Timer? _autoPlayTimer;
   Timer? _resumeTimer;
   bool _userInteracting = false;
 
+  /// Finding 65: auto-slide only while this tab is the visible one
+  /// (TickerMode from the tab shell) and no route covers the home
+  /// screen. Timer.periodic itself ignores TickerMode, so gate here.
+  bool _tickerEnabled = true;
+  bool _routeIsCurrent = true;
+  bool _appResumed = true;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Timer.periodic keeps firing in background: gate auto-slide
+    // so pages do not advance (and animate) while app is away.
+    _appResumed = state == AppLifecycleState.resumed;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _tickerEnabled = TickerMode.of(context);
+    _routeIsCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+  }
+
   @override
   void initState() {
     super.initState();
     _pageController = PageController(viewportFraction: 1.0);
+    WidgetsBinding.instance.addObserver(this);
     _startAutoPlay();
   }
 
@@ -54,6 +77,7 @@ class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider> {
     _autoPlayTimer?.cancel();
     _autoPlayTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!mounted || _userInteracting || widget.movies.length <= 1) return;
+      if (!_tickerEnabled || !_routeIsCurrent || !_appResumed) return;
       if (!_pageController.hasClients) return;
       final next = (_currentIndex + 1) % widget.movies.length;
       _pageController.animateToPage(
@@ -92,6 +116,7 @@ class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _autoPlayTimer?.cancel();
     _resumeTimer?.cancel();
     _pageController.dispose();
@@ -261,9 +286,20 @@ class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider> {
             mainAxisAlignment: MainAxisAlignment.center,
             children: List.generate(slides.length, (idx) {
               final active = idx == _currentIndex;
-              return GestureDetector(
+              // Finding 225: 48dp hit area + TalkBack label,
+              // visual dot stays small.
+              return Semantics(
+                button: true,
+                selected: active,
+                label: 'Slide ${idx + 1} of ${slides.length}',
+                child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: () => _goToPage(idx),
-                child: AnimatedContainer(
+                child: Container(
+                  width: 48,
+                  height: 48,
+                  alignment: Alignment.center,
+                  child: AnimatedContainer(
                   duration: const Duration(milliseconds: 240),
                   margin: const EdgeInsets.symmetric(horizontal: 4),
                   width: active ? 22 : 7,
@@ -272,6 +308,8 @@ class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider> {
                     color: active ? const Color(0xFFE50914) : const Color(0xFF2B3244),
                     borderRadius: BorderRadius.circular(4),
                   ),
+                  ),
+                ),
                 ),
               );
             }),
@@ -291,7 +329,8 @@ class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider> {
         children: [
           if (imageUrl != null && imageUrl.isNotEmpty)
             CachedNetworkImage(
-              imageUrl: imageUrl,
+              imageUrl: tmdbResizedUrl(imageUrl, 'w780'),
+              memCacheWidth: 780,
               fit: BoxFit.cover,
               placeholder: (_, _) => Container(color: const Color(0xFF131720)),
               errorWidget: (_, _, _) => _fallbackArtwork(),
@@ -330,8 +369,10 @@ class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider> {
                     color: const Color(0xFFE50914),
                     borderRadius: BorderRadius.circular(20),
                   ),
-                  child: const Text(
-                    'NOW PLAYING IN CINEMAS',
+                  child: Text(
+                    movie.isUpcoming
+                        ? 'COMING SOON'
+                        : 'NOW PLAYING IN CINEMAS',
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: 9.5,
@@ -397,7 +438,7 @@ class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider> {
                         borderRadius: BorderRadius.circular(4),
                       ),
                       child: Text(
-                        movie.mediaType == 'tv' ? 'SERIES' : 'HD',
+                        movie.mediaType == 'tv' ? 'SERIES' : 'MOVIE',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 10,
@@ -409,14 +450,14 @@ class _TopLatestMoviesSliderState extends State<TopLatestMoviesSlider> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF00C853).withValues(alpha: 0.22),
+                          color: const Color(0xFF1F9D55).withValues(alpha: 0.22),
                           borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: const Color(0xFF00C853), width: 0.7),
+                          border: Border.all(color: const Color(0xFF1F9D55), width: 0.7),
                         ),
                         child: const Text(
                           'Multi-Audio',
                           style: TextStyle(
-                            color: Color(0xFF00E676),
+                            color: Color(0xFF34C759),
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
                           ),

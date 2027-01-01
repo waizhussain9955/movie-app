@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/movie.dart';
@@ -45,9 +47,21 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
   bool _hasSearched = false;
   late String _selectedProvider; // 'all' | 'mlsbd' | 'hdhub4u'
 
+  /// Generation guard: only the latest search may update the screen.
+  /// A slow older search (30s timeout) finishing after a newer one
+  /// must not overwrite its results or show its error.
+  int _searchSeq = 0;
+  int _listingOpenSeq = 0; // Finding 187
+  bool _searchFailed = false; // Finding 190
+  String _lastSearchedQuery = ''; // Finding 222
+
   /// Hidden WebView that lets the MLSBD provider fetch past Cloudflare.
   /// Mounted as a 1x1 box at the bottom of this screen (see build).
   late final WebViewFetcher _webViewFetcher;
+
+  /// Finding 70: the exact closure handed to the registry, kept so
+  /// dispose can clear it only if it is still ours.
+  Future<String?> Function(String url)? _ownWebViewFetch;
 
   @override
   void initState() {
@@ -56,8 +70,9 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
     _webViewFetcher = WebViewFetcher();
     // MLSBD is behind Cloudflare: plain http.get gets 403, so give the
     // MLSBD provider the hidden-WebView fetch as a fallback.
-    ProviderRegistry.byId('mlsbd')?.webViewFetch =
+    _ownWebViewFetch =
         (url) => _webViewFetcher.fetchHtml(url, siteMarker: 'mlsbd');
+    ProviderRegistry.byId('mlsbd')?.webViewFetch = _ownWebViewFetch;
     // Warm the HDHub4u sitemap cache so the first search is fast.
     HdHub4uProvider.warmUp();
     if (widget.initialQuery != null &&
@@ -71,6 +86,16 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
 
   @override
   void dispose() {
+    // Finding 70: do not leave the registry holding a closure over
+    // this screen's hidden WebView after the screen is gone. Only
+    // clear it if it is still our closure (a newer screen may have
+    // already replaced it).
+    final provider = ProviderRegistry.byId('mlsbd');
+    if (provider != null && provider.webViewFetch == _ownWebViewFetch) {
+      provider.webViewFetch = null;
+    }
+    _ownWebViewFetch = null;
+    _webViewFetcher.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -78,6 +103,7 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
   Future<void> _executeSearch(String query) async {
     final q = query.trim();
     if (q.isEmpty) {
+      _searchSeq++; // invalidate any search still in flight
       setState(() {
         _results = [];
         _isSearching = false;
@@ -85,16 +111,19 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
       });
       return;
     }
+    final seq = ++_searchSeq;
+    _lastSearchedQuery = q;
+    final providerId = _selectedProvider;
     setState(() {
       _isSearching = true;
       _hasSearched = true;
     });
     try {
       List<ProviderListing> res;
-      if (_selectedProvider == 'all') {
+      if (providerId == 'all') {
         res = await ProviderRegistry.searchAll(q);
       } else {
-        final provider = ProviderRegistry.byId(_selectedProvider);
+        final provider = ProviderRegistry.byId(providerId);
         res = provider == null
             ? <ProviderListing>[]
             : await provider.search(q).timeout(
@@ -102,10 +131,11 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
                   // MLSBD WebView fetch (Cloudflare challenge) can take
                   // a while on first use; later searches hit the cache.
                   const Duration(seconds: 30),
-                  onTimeout: () => <ProviderListing>[],
+                  onTimeout: () =>
+                      throw TimeoutException('provider search'),
                 );
       }
-      if (!mounted) return;
+      if (!mounted || seq != _searchSeq) return;
       // Season packs in order (Season 1, 2, 3...) so a Hindi series
       // reads top-to-bottom; other listings keep their search rank.
       int seasonOf(ProviderListing l) {
@@ -122,10 +152,14 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
       setState(() {
         _results = indexed.map((e) => e.value).toList();
         _isSearching = false;
+        _searchFailed = false;
       });
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _isSearching = false);
+      if (!mounted || seq != _searchSeq) return;
+      setState(() {
+        _isSearching = false;
+        _searchFailed = true;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -139,6 +173,10 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
 
   void _selectProvider(String id) {
     if (_selectedProvider == id) return;
+    // Invalidate the previous provider's in-flight search even when
+    // no new search starts (empty query), so its results cannot land
+    // under the newly selected chip.
+    _searchSeq++;
     setState(() => _selectedProvider = id);
     if (_controller.text.trim().isNotEmpty) {
       _executeSearch(_controller.text);
@@ -150,6 +188,7 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
     if (provider == null) return;
     // Track the dialog: the user can still dismiss it with the system back
     // button while the fetch runs, and a second pop would close this screen.
+    final openSeq = ++_listingOpenSeq;
     var dialogOpen = true;
     showDialog(
       context: context,
@@ -157,7 +196,11 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
       builder: (_) => const Center(
         child: CircularProgressIndicator(color: Color(0xFFE50914)),
       ),
-    ).then((_) => dialogOpen = false);
+    ).then((_) {
+      dialogOpen = false;
+      // Finding 187: user dismissed = cancel this request.
+      if (openSeq == _listingOpenSeq) _listingOpenSeq++;
+    });
     List<ProviderLink> links;
     try {
       links = await provider.fetchLinks(listing).timeout(
@@ -181,6 +224,7 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
     }
     if (!mounted) return;
     if (dialogOpen) Navigator.pop(context); // close loading dialog
+    if (openSeq != _listingOpenSeq) return; // cancelled/superseded
     _showLinksSheet(listing, links);
   }
 
@@ -302,7 +346,7 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
               ? Icons.play_circle_fill
               : Icons.file_download_outlined,
           color:
-              isWatch ? const Color(0xFFE50914) : const Color(0xFF00E676),
+              isWatch ? const Color(0xFFE50914) : const Color(0xFF34C759),
           size: 24,
         ),
         title: Text(
@@ -324,14 +368,14 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
         trailing: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
           decoration: BoxDecoration(
-            color: (isWatch ? const Color(0xFFE50914) : const Color(0xFF00C853))
+            color: (isWatch ? const Color(0xFFE50914) : const Color(0xFF1F9D55))
                 .withValues(alpha: 0.18),
             borderRadius: BorderRadius.circular(4),
           ),
           child: Text(
             isWatch ? 'WATCH' : 'DOWNLOAD',
             style: TextStyle(
-              color: isWatch ? Colors.white : const Color(0xFF00E676),
+              color: isWatch ? Colors.white : const Color(0xFF34C759),
               fontSize: 10,
               fontWeight: FontWeight.bold,
             ),
@@ -357,35 +401,42 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
             // season from the listing title ("Season 1" / "S08") and the
             // episode from the link label ("E01 - Drive"); season packs
             // (no episode in the label) use episode 0 for that season.
-            final seasonMatch =
-                RegExp(r'\bSeason\s*(\d{1,2})\b', caseSensitive: false)
-                        .firstMatch(listing.title) ??
-                    RegExp(r'\bS(\d{1,2})\b').firstMatch(listing.title);
-            final seasonNum = seasonMatch == null
-                ? null
-                : int.tryParse(seasonMatch.group(1)!);
-            final epMatch =
-                RegExp(r'\bE(\d{1,2})\b').firstMatch(link.label);
-            final epNum = seasonNum == null
-                ? null
-                : (epMatch == null
-                    ? 0
-                    : int.tryParse(epMatch.group(1)!) ?? 0);
+            final identity = _seasonEpisodeOf(listing, link);
+            final seasonNum = identity.season;
+            final epNum = identity.episode;
             // HubCDN "Instant" files are dead (Googleusercontent 404,
             // verified 2026-12-18); the same episode's Drive link
             // resolves to a live file, so download through that.
             var downloadUrl = link.url;
             if ((Uri.tryParse(link.url)?.host ?? '').contains('hubcdn.')) {
-              final epLabel =
-                  RegExp(r'^E(\d{1,2})\b').firstMatch(link.label)?.group(1);
+              // Finding 188: exact episode (numeric, padded-safe)
+              // and exact quality match, else no swap.
+              int? epOf(String label) {
+                final m =
+                    RegExp(r'\bE(\d{1,3})\b').firstMatch(label);
+                return m == null ? null : int.tryParse(m.group(1)!);
+              }
+
+              String? qualityOf(String label) =>
+                  RegExp(r'(2160|1080|720|480)p', caseSensitive: false)
+                      .firstMatch(label)
+                      ?.group(1);
+              final wantEp = epOf(link.label);
+              final wantQuality = qualityOf(link.label);
               for (final other in allLinks) {
-                if ((Uri.tryParse(other.url)?.host ?? '')
-                        .contains('hubdrive.') &&
-                    (epLabel == null ||
-                        other.label.startsWith('E$epLabel'))) {
-                  downloadUrl = other.url;
-                  break;
+                if (!(Uri.tryParse(other.url)?.host ?? '')
+                    .contains('hubdrive.')) {
+                  continue;
                 }
+                if (wantEp != null && epOf(other.label) != wantEp) {
+                  continue;
+                }
+                if (wantQuality != null &&
+                    qualityOf(other.label) != wantQuality) {
+                  continue;
+                }
+                downloadUrl = other.url;
+                break;
               }
             }
             final result = await DownloadService().startDownload(
@@ -430,6 +481,11 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
                                   ...?widget.movie?.servers,
                                 ],
                                 initialHindiAudio: true,
+                                seasonNumber: seasonNum,
+                                episodeNumber:
+                                    (epNum == null || epNum == 0)
+                                        ? null
+                                        : epNum,
                               ),
                             ),
                           );
@@ -442,6 +498,24 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
         },
       ),
     );
+  }
+
+  /// Finding 179: shared season/episode identity for Watch,
+  /// download and Open Host.
+  ({int? season, int? episode}) _seasonEpisodeOf(
+      ProviderListing listing, ProviderLink link) {
+    final seasonMatch =
+        RegExp(r'\bSeason\s*(\d{1,2})\b', caseSensitive: false)
+                .firstMatch(listing.title) ??
+            RegExp(r'\bS(\d{1,2})\b').firstMatch(listing.title);
+    final season = seasonMatch == null
+        ? null
+        : int.tryParse(seasonMatch.group(1)!);
+    final epMatch = RegExp(r'\bE(\d{1,2})\b').firstMatch(link.label);
+    final episode = season == null
+        ? null
+        : (epMatch == null ? 0 : int.tryParse(epMatch.group(1)!) ?? 0);
+    return (season: season, episode: episode);
   }
 
   /// Opens a provider link in the existing WebView player. The provider
@@ -462,6 +536,7 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
       providerServer,
       ...?widget.movie?.servers,
     ];
+    final identity = _seasonEpisodeOf(listing, link);
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -469,9 +544,36 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
           movie: movie,
           servers: servers,
           initialHindiAudio: true,
+          // Finding 179: Watch carries the same identity as
+          // download instead of defaulting to S1E1.
+          seasonNumber: identity.season,
+          episodeNumber:
+              (identity.episode == null || identity.episode == 0)
+                  ? null
+                  : identity.episode,
+          episodeTitle: identity.season == null
+              ? null
+              : 'S${identity.season} E${identity.episode ?? 1} Hindi',
         ),
       ),
     );
+  }
+
+  /// Stable unique negative ID for a provider listing, derived from
+  /// provider + post URL + title/year/kind. Negative so it can never
+  /// collide with a TMDB ID, and stable across restarts so the same
+  /// listing resumes its own download while different listings get
+  /// different download keys/files (previously every Home provider
+  /// download shared ID 0 and one movie_0 file).
+  static int _stableProviderId(ProviderListing listing) {
+    final seed =
+        '${listing.providerId}|${listing.postUrl}|${listing.title}|${listing.year}|${listing.mediaKind}';
+    var hash = 0x811c9dc5;
+    for (final unit in seed.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    return -(hash % 2000000000 + 1);
   }
 
   /// PlayerScreen requires a Movie. When the search screen was opened
@@ -479,7 +581,7 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
   /// listing itself.
   Movie _fallbackMovie(ProviderListing listing) {
     return Movie(
-      id: 0,
+      id: _stableProviderId(listing),
       title: listing.title,
       rating: 0.0,
       year: listing.year,
@@ -526,6 +628,16 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
                     ),
                     child: TextField(
                       controller: _controller,
+                      onChanged: (val) {
+                        // Finding 222: edited query = stale results.
+                        if (val.trim() != _lastSearchedQuery &&
+                            _results.isNotEmpty) {
+                          setState(() {
+                            _results = [];
+                            _hasSearched = false;
+                          });
+                        }
+                      },
                       style:
                           const TextStyle(color: Colors.white, fontSize: 13.5),
                       decoration: const InputDecoration(
@@ -685,9 +797,11 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
           ),
           const SizedBox(height: 14),
           Text(
-            _hasSearched
-                ? 'No results found for "${_controller.text}"'
-                : 'Search MLSBD & HDHub4u for dual-audio titles',
+            _searchFailed
+                ? 'Search failed — provider ya connection ka masla hai. Dobara try karo.'
+                : _hasSearched
+                    ? 'No results found for "$_lastSearchedQuery"'
+                    : 'Search MLSBD & HDHub4u for dual-audio titles',
             textAlign: TextAlign.center,
             style: const TextStyle(
               color: Color(0xFF9EA3AE),
@@ -697,8 +811,10 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
           ),
           if (_hasSearched) ...[
             const SizedBox(height: 6),
-            const Text(
-              'Try another spelling, or pick one provider above.',
+            Text(
+              _searchFailed
+                  ? 'Title maujood ho sakta hai; ye khaali result nahi, failure hai.'
+                  : 'Try another spelling, or pick one provider above.',
               style: TextStyle(color: Color(0xFF7E8695), fontSize: 12),
             ),
           ],
@@ -748,15 +864,15 @@ class _ProviderSearchScreenState extends State<ProviderSearchScreen> {
                 _badge(listing.providerName, const Color(0xFFE50914)),
                 if (listing.isDualAudio)
                   _badge(
-                    'Dual Audio 🇮🇳',
-                    const Color(0xFF00C853),
-                    textColor: const Color(0xFF00E676),
+                    'Dual Audio',
+                    const Color(0xFF1F9D55),
+                    textColor: const Color(0xFF34C759),
                   )
                 else if (listing.audioLabel.isNotEmpty)
                   _badge(
                     listing.audioLabel,
-                    const Color(0xFF00C853),
-                    textColor: const Color(0xFF00E676),
+                    const Color(0xFF1F9D55),
+                    textColor: const Color(0xFF34C759),
                   ),
               ],
             ),

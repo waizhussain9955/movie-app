@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../models/movie.dart';
 import '../../services/api_service.dart';
 import '../../services/download_service.dart';
+import '../../services/player/stream_resolver_service.dart';
 import 'download_server_sheet.dart';
 
 void showEpisodeSelectionSheet({
@@ -27,6 +28,10 @@ void showEpisodeSelectionSheet({
 }) {
   List<Episode>? episodes = initialEpisodes;
   bool isLoading = false;
+  bool hasAttempted = false;
+  // Finding 104: guard against double-tapping an episode
+  // download while its servers are still resolving.
+  bool resolvingDownload = false;
 
   showModalBottomSheet(
     context: context,
@@ -38,17 +43,23 @@ void showEpisodeSelectionSheet({
     builder: (ctx) {
       return StatefulBuilder(
         builder: (modalCtx, setModalState) {
-          if ((episodes == null || episodes!.isEmpty) && !isLoading) {
+          void startLoad() {
+            if (isLoading) return;
             isLoading = true;
+            hasAttempted = true;
             ApiService.getSeasonEpisodes(movieId, seasonNumber).then((eps) {
               episodes = eps;
               isLoading = false;
-              onEpisodesLoaded(eps);
+              if (eps.isNotEmpty) onEpisodesLoaded(eps);
               if (modalCtx.mounted) setModalState(() {});
             }).catchError((_) {
               isLoading = false;
               if (modalCtx.mounted) setModalState(() {});
             });
+          }
+
+          if (!hasAttempted && (episodes == null || episodes!.isEmpty)) {
+            startLoad();
           }
 
           final eps = episodes ?? [];
@@ -108,11 +119,26 @@ void showEpisodeSelectionSheet({
                       ),
                     )
                   else if (eps.isEmpty)
-                    const Expanded(
+                    Expanded(
                       child: Center(
-                        child: Text(
-                          'No episodes found for this season',
-                          style: TextStyle(color: Color(0xFF9EA3AE), fontSize: 13),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text(
+                              'No episodes found for this season',
+                              style: TextStyle(
+                                  color: Color(0xFF9EA3AE), fontSize: 13),
+                            ),
+                            const SizedBox(height: 12),
+                            TextButton.icon(
+                              onPressed: () {
+                                startLoad();
+                                setModalState(() {});
+                              },
+                              icon: const Icon(Icons.refresh_rounded, size: 16),
+                              label: const Text('Retry'),
+                            ),
+                          ],
                         ),
                       ),
                     )
@@ -198,7 +224,7 @@ void showEpisodeSelectionSheet({
                                           epDownload.isCompleted) {
                                         return const Icon(
                                           Icons.check_circle_rounded,
-                                          color: Color(0xFF00E676),
+                                          color: Color(0xFF34C759),
                                           size: 20,
                                         );
                                       }
@@ -221,26 +247,73 @@ void showEpisodeSelectionSheet({
                                         ),
                                         tooltip: 'Download episode',
                                         onPressed: () async {
+                                          if (resolvingDownload) return;
                                           final isCurrentRow =
                                               ep.episodeNumber ==
                                                   currentEpisodeNumber;
-                                          final displayServers =
-                                              (isCurrentRow &&
-                                                      servers != null &&
-                                                      servers.isNotEmpty)
-                                                  ? servers
-                                                  : ApiService.generateServers(
-                                                      movie.id,
-                                                      isTv: true,
-                                                      season: seasonNumber,
-                                                      episode:
-                                                          ep.episodeNumber,
-                                                      isHindiAudio:
-                                                          isHindiAudio,
-                                                      originalLanguage: movie
-                                                          .originalLanguage,
-                                                      imdbId: movie.imdbId,
-                                                    );
+                                          // Finding 104: another
+                                          // episode's servers must be
+                                          // resolved exactly like
+                                          // playback (HD Hindi
+                                          // availability, HDHub4u /
+                                          // MovieBox / NetMirror,
+                                          // failure-memory + title
+                                          // honesty filter). Raw
+                                          // generateServers() hid the
+                                          // Hindi rows and brought
+                                          // dead servers back.
+                                          List<StreamServer> displayServers;
+                                          if (isCurrentRow &&
+                                              servers != null &&
+                                              servers.isNotEmpty) {
+                                            displayServers = servers!;
+                                          } else {
+                                            resolvingDownload = true;
+                                            final messenger =
+                                                ScaffoldMessenger.of(ctx);
+                                            messenger.showSnackBar(
+                                              const SnackBar(
+                                                content: Text(
+                                                    'Checking servers for this episode...'),
+                                                backgroundColor:
+                                                    Color(0xFF131720),
+                                                duration:
+                                                    Duration(seconds: 2),
+                                              ),
+                                            );
+                                            try {
+                                              final resolved =
+                                                  await StreamResolverService
+                                                      .resolveServers(
+                                                movie,
+                                                isTv: true,
+                                                season: seasonNumber,
+                                                episode: ep.episodeNumber,
+                                                isHindiAudio: isHindiAudio,
+                                              );
+                                              displayServers =
+                                                  resolved.servers;
+                                            } catch (_) {
+                                              displayServers = const [];
+                                            } finally {
+                                              resolvingDownload = false;
+                                            }
+                                            if (!ctx.mounted) return;
+                                            messenger.hideCurrentSnackBar();
+                                            if (displayServers.isEmpty) {
+                                              messenger.showSnackBar(
+                                                const SnackBar(
+                                                  content: Text(
+                                                      'Is episode ke liye koi server nahi mila.'),
+                                                  backgroundColor:
+                                                      Color(0xFFE50914),
+                                                  duration:
+                                                      Duration(seconds: 3),
+                                                ),
+                                              );
+                                              return;
+                                            }
+                                          }
                                           final playingIndex =
                                               (isCurrentRow && servers != null)
                                                   ? (currentServerIndex ?? -1)
@@ -268,6 +341,8 @@ void showEpisodeSelectionSheet({
                                                           ep.episodeNumber,
                                                       episodeTitle:
                                                           'S$seasonNumber E${ep.episodeNumber}: ${ep.name}',
+                                                      isHindiAudio:
+                                                          isHindiAudio,
                                                     )
                                                   : await DownloadService()
                                                       .startDownloadFromServer(
@@ -328,7 +403,10 @@ void showEpisodeSelectionSheet({
                               ),
                               onTap: () {
                                 Navigator.pop(ctx);
-                                onSelectEpisode(ep);
+                                // Finding 107: tapping the
+                                // currently-playing episode only
+                                // closes the sheet.
+                                if (!isCurrent) onSelectEpisode(ep);
                               },
                             ),
                           );

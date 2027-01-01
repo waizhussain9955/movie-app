@@ -3,6 +3,10 @@ import 'package:flutter/material.dart';
 class PlayerLandscapeBar extends StatelessWidget {
   final String title;
   final String serverLabel;
+  /// Finding 98/240: position in the VISIBLE (capped) server
+  /// list, the same label the server sheet and banner show.
+  /// Extra/backup position (>= 5) par chip "Backup Server" hai,
+  /// kabhi Mirror/Server 6 nahi (numbering sirf 1-5).
   final int selectedServerIndex;
   final bool isOfflineMode;
   final bool showAudioButton;
@@ -65,7 +69,14 @@ class PlayerLandscapeBar extends StatelessWidget {
             ),
             child: SafeArea(
               bottom: false,
-              child: Row(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  // Finding 130: narrow width / large font ->
+                  // icon-only chips so the bar never overflows.
+                  final compact = constraints.maxWidth < 760 ||
+                      MediaQuery.textScalerOf(context).scale(14) > 19;
+                  String lab(String s) => compact ? '' : s;
+                  return Row(
                 children: [
                   IconButton(
                     icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
@@ -105,7 +116,7 @@ class PlayerLandscapeBar extends StatelessWidget {
                       highlighted: isHindiAudio,
                       icon: Icons.volume_up,
                       iconColor: isHindiAudio ? const Color(0xFFE50914) : Colors.amber,
-                      label: isHindiAudio ? 'Hindi' : 'English',
+                      label: lab(isHindiAudio ? 'Hindi' : 'English'),
                     ),
                     const SizedBox(width: 8),
                   ],
@@ -113,7 +124,7 @@ class PlayerLandscapeBar extends StatelessWidget {
                     _ChipButton(
                       onTap: onEpisodesTap,
                       icon: Icons.video_library_rounded,
-                      label: currentEpisodeNumber != null ? 'Ep $currentEpisodeNumber' : 'Episodes',
+                      label: lab(currentEpisodeNumber != null ? 'Ep $currentEpisodeNumber' : 'Episodes'),
                     ),
                     const SizedBox(width: 8),
                   ],
@@ -122,21 +133,23 @@ class PlayerLandscapeBar extends StatelessWidget {
                     icon: volumeLevel <= 0.01
                         ? Icons.volume_off_rounded
                         : (volumeLevel < 0.5 ? Icons.volume_down_rounded : Icons.volume_up_rounded),
-                    label: '${(volumeLevel * 100).round()}%',
+                    label: lab('${(volumeLevel * 100).round()}%'),
                   ),
                   const SizedBox(width: 8),
                   _ChipButton(
                     onTap: onVolumeBrightnessTap,
                     icon: Icons.brightness_6_rounded,
                     iconColor: const Color(0xFFFFB300),
-                    label: '${(movieBrightness * 100).round()}%',
+                    label: lab('${(movieBrightness * 100).round()}%'),
                   ),
                   const SizedBox(width: 8),
                   if (!isOfflineMode) ...[
                     _ChipButton(
                       onTap: onServerTap,
                       icon: Icons.dns_rounded,
-                      label: 'Mirror ${selectedServerIndex + 1}',
+                      label: lab(selectedServerIndex >= 5
+                          ? 'Backup Server'
+                          : 'Mirror ${selectedServerIndex + 1}'),
                       trailingIcon: Icons.arrow_drop_down,
                     ),
                     const SizedBox(width: 8),
@@ -145,8 +158,8 @@ class PlayerLandscapeBar extends StatelessWidget {
                     _ChipButton(
                       onTap: onDownloadTap!,
                       icon: Icons.file_download_outlined,
-                      iconColor: const Color(0xFF00E676),
-                      label: 'Download',
+                      iconColor: const Color(0xFF34C759),
+                      label: lab('Download'),
                     ),
                     const SizedBox(width: 8),
                   ],
@@ -158,10 +171,12 @@ class PlayerLandscapeBar extends StatelessWidget {
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
                     icon: const Icon(Icons.fullscreen_exit_rounded, size: 18),
-                    label: const Text('Minimize', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                    label: compact ? const SizedBox.shrink() : const Text('Minimize', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                     onPressed: onMinimize,
                   ),
                 ],
+                  );
+                },
               ),
             ),
           ),
@@ -208,15 +223,17 @@ class _ChipButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, color: iconColor ?? Colors.white70, size: 14),
-            const SizedBox(width: 5),
-            Text(
-              label,
+            if (label.isNotEmpty) ...[
+              const SizedBox(width: 5),
+              Text(
+                label,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 12,
-                fontWeight: FontWeight.bold,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
-            ),
+            ],
             if (trailingIcon != null) ...[
               Icon(trailingIcon, color: Colors.white54, size: 16),
             ],

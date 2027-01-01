@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:http/http.dart' as http;
 
+import 'hdhub_watch_logic.dart';
 import 'provider.dart';
 
 /// HDHub4u (hdhub4v.cc; domain moved from hdhubinfo.com, verified
@@ -56,10 +59,12 @@ class HdHub4uProvider implements ContentProvider {
     'hubdrive.blog',
     'hblinks.lol',
     '4khdhub.one',
+    '4khdhub.lol', // current 4K link host (verified 2026-12-28)
   ];
 
   static const _watchHosts = <String>[
-    'hdplay4u.tv', // per-season "Watch" link (verified on GOT S1-S8)
+    'hdplay4u.tv',
+    'hdplay4u.net', // current per-episode "Watch" host (verified GOT S1, 2026-12-28)
     'playdrive.vip',
     'hdstream4u.com',
   ];
@@ -72,7 +77,7 @@ class HdHub4uProvider implements ContentProvider {
   /// One in-flight fetch is shared by concurrent searches.
   static List<String>? _cachedPostUrls;
   static DateTime? _cacheFetchedAt;
-  static Future<List<String>>? _inFlightFetch;
+  static Future<({List<String> urls, bool complete})>? _inFlightFetch;
   static const _cacheTtl = Duration(minutes: 60);
 
   /// Warms the sitemap cache in the background (fire-and-forget). Call it
@@ -89,11 +94,22 @@ class HdHub4uProvider implements ContentProvider {
         now.difference(_cacheFetchedAt!) < _cacheTtl) {
       return _cachedPostUrls!;
     }
+    // Finding 64: TTL expired — evict the stale ~2.3MB URL list now
+    // instead of holding it in memory until a refetch replaces it
+    // (a failed refetch then leaves nothing stale behind either).
+    _cachedPostUrls = null;
+    _cacheFetchedAt = null;
     _inFlightFetch ??= _fetchPostUrls();
     try {
-      final urls = await _inFlightFetch!;
-      _cachedPostUrls = urls;
-      _cacheFetchedAt = DateTime.now();
+      final fetched = await _inFlightFetch!;
+      final urls = fetched.urls;
+      // Only cache a complete, healthy sitemap. Caching an
+      // empty/partial result (audit finding 32) hid titles for the
+      // whole 60-minute TTL after one bad network moment.
+      if (fetched.complete && urls.length >= 1000) {
+        _cachedPostUrls = urls;
+        _cacheFetchedAt = DateTime.now();
+      }
       return urls;
     } finally {
       _inFlightFetch = null;
@@ -102,7 +118,7 @@ class HdHub4uProvider implements ContentProvider {
 
   /// Reads the sitemap list from the index (do NOT hardcode 1/2/3),
   /// downloads every post sitemap in parallel and returns all `loc` URLs.
-  static Future<List<String>> _fetchPostUrls() async {
+  static Future<({List<String> urls, bool complete})> _fetchPostUrls() async {
     List<String> sitemapUrls = [];
     try {
       final indexRes = await http
@@ -138,22 +154,38 @@ class HdHub4uProvider implements ContentProvider {
         urls.add(m.group(1)!);
       }
     }
-    return urls.toList();
+    final complete = bodies.isNotEmpty && bodies.every((b) => b.isNotEmpty);
+    return (urls: urls.toList(), complete: complete);
   }
 
   @override
+  // Finding 146: one normalization for query, slug and titles.
+  static List<String> _normWords(String raw) => raw
+      .toLowerCase()
+      .replaceAll("'", '')
+      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+      .split(' ')
+      .where((w) => w.isNotEmpty)
+      .toList();
+
   Future<List<ProviderListing>> search(String query) async {
-    final words = query
-        .toLowerCase()
-        .split(RegExp(r'\s+'))
-        .where((w) => w.isNotEmpty)
-        .toList();
+    final words = _normWords(query);
     if (words.isEmpty) return [];
-    // Primary path: match the query against every post-URL slug in the
+    // Primary path (2026-12-30, cloud-verified): WordPress REST
+    // search returns matching posts in ~3KB. The old sitemap path
+    // downloads ~2.3MB first, which on slow mobile data timed out
+    // inside the download flow and left downloads stuck on
+    // 'Checking dual-audio providers...'.
+    try {
+      final rest = await _searchWpRest(query, words)
+          .timeout(const Duration(seconds: 15));
+      if (rest.isNotEmpty) return rest;
+    } catch (_) {}
+    // Fallback: match the query against every post-URL slug in the
     // sitemap. This finds old titles (e.g. Game of Thrones) that the
     // Latest Releases list never shows.
     try {
-      final urls = await _getPostUrls().timeout(const Duration(seconds: 45));
+      final urls = await _getPostUrls().timeout(const Duration(seconds: 25));
       if (urls.isNotEmpty) {
         final results = _searchSlugs(urls, words);
         if (results.isNotEmpty) return results;
@@ -162,6 +194,51 @@ class HdHub4uProvider implements ContentProvider {
       }
     } catch (_) {}
     return _searchLegacy(query);
+  }
+
+  /// WordPress REST search: GET /wp-json/wp/v2/search?search=<q>
+  /// returns [{title, url}] for matching posts (cloud-verified
+  /// 2026-12-30 on Avengers Endgame: 200, ~2.7KB, correct post in
+  /// results). Titles carry HTML entities; fromTitle decodes them.
+  /// Only listings whose title/slug contain every query word are
+  /// kept, so a loose REST hit can never become a wrong movie.
+  Future<List<ProviderListing>> _searchWpRest(
+      String query, List<String> words) async {
+    // Finding 233: sirf pehla page nahi, 3 pages (60 results)
+    // dekho; sahi post peeche ho to bhi mil jaye.
+    final results = <ProviderListing>[];
+    final seen = <String>{};
+    for (var page = 1; page <= 3; page++) {
+      final uri = Uri.parse('$_base/wp-json/wp/v2/search').replace(
+        queryParameters: {
+          'search': query.trim(),
+          'per_page': '20',
+          'page': '$page',
+          'type': 'post',
+        },
+      );
+      final res = await http.get(uri, headers: _headers);
+      if (res.statusCode != 200) break;
+      final decoded = jsonDecode(res.body);
+      if (decoded is! List || decoded.isEmpty) break;
+      for (final entry in decoded) {
+        if (entry is! Map) continue;
+        final title = entry['title'];
+        final url = entry['url'];
+        if (title is! String || url is! String) continue;
+        if (!url.startsWith(_base) || !seen.add(url)) continue;
+        final hayWords = _normWords('$title $url').toSet();
+        if (!words.every(hayWords.contains)) continue;
+        results.add(ProviderListing.fromTitle(
+          title: title,
+          postUrl: url,
+          providerId: id,
+          providerName: name,
+        ));
+      }
+      if (decoded.length < 20 || results.length >= 60) break;
+    }
+    return results;
   }
 
   /// Matches ALL query words against each post slug (hyphens = spaces)
@@ -174,8 +251,8 @@ class HdHub4uProvider implements ContentProvider {
       final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
       if (segments.isEmpty) continue;
       final slug = segments.last;
-      final hay = slug.toLowerCase().replaceAll('-', ' ');
-      if (!words.every((w) => hay.contains(w))) continue;
+      final hayWords = _normWords(slug).toSet();
+      if (!words.every(hayWords.contains)) continue;
       results.add(ProviderListing.fromSlug(
         slug: slug,
         postUrl: url,
@@ -200,15 +277,11 @@ class HdHub4uProvider implements ContentProvider {
           .timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) return [];
       final all = _parseSearchPage(res.body);
-      final words = query
-          .toLowerCase()
-          .split(RegExp(r'\s+'))
-          .where((w) => w.isNotEmpty)
-          .toList();
+      final words = _normWords(query);
       if (words.isEmpty) return all;
       return all.where((l) {
-        final title = l.title.toLowerCase();
-        return words.every((w) => title.contains(w));
+        final titleWords = _normWords(l.title).toSet();
+        return words.every(titleWords.contains);
       }).toList();
     } catch (_) {
       return [];
@@ -223,7 +296,7 @@ class HdHub4uProvider implements ContentProvider {
     final ldRe =
         RegExp(r'"url":"(https://hdhub4v\.cc/[^"]+)","name":"([^"]+)"');
     for (final m in ldRe.allMatches(html)) {
-      final href = m.group(1)!;
+      final href = decodeHtmlEntities(m.group(1)!); // Finding 216
       final title = stripHtmlTags(m.group(2)!);
       if (title.isEmpty || !seen.add(href)) continue;
       results.add(ProviderListing.fromTitle(
@@ -241,7 +314,7 @@ class HdHub4uProvider implements ContentProvider {
         dotAll: true,
       );
       for (final m in anchorRe.allMatches(html)) {
-        final href = '$_base${m.group(1)!}';
+        final href = '$_base${decodeHtmlEntities(m.group(1)!)}';
         final title = stripHtmlTags(m.group(2)!);
         if (title.isEmpty || !seen.add(href)) continue;
         results.add(ProviderListing.fromTitle(
@@ -280,22 +353,35 @@ class HdHub4uProvider implements ContentProvider {
       dotAll: true,
     );
     for (final m in anchorRe.allMatches(html)) {
-      final href = m.group(1)!;
+      final href = decodeHtmlEntities(m.group(1)!); // Finding 216
       var label = stripHtmlTags(m.group(2)!).trim();
       // Per-episode rows look like: E01 - <a>Drive</a> | <a>Instant</a> |
       // <a>Watch ...</a>. The anchor text alone repeats for every episode,
       // so prefix the episode marker that precedes the row (within the
       // same <h4>) to keep links distinguishable in the sheet/download.
-      if (label == 'Drive' || label == 'Instant' || label.startsWith('Watch')) {
+      // Finding 263: real labels include 'WATCH Online' and
+      // 'PLAYER-2'; the marker check must be case-insensitive
+      // and cover player rows, else the episode marker is lost
+      // and the first episode can play/cache under another.
+      final lowerLabel = label.toLowerCase();
+      if (lowerLabel == 'drive' ||
+          lowerLabel == 'instant' ||
+          lowerLabel.startsWith('watch') ||
+          lowerLabel.startsWith('player')) {
         final start = m.start > 400 ? m.start - 400 : 0;
         final before = html.substring(start, m.start);
         final rowStart = before.lastIndexOf('<h4');
         final row = rowStart >= 0 ? before.substring(rowStart) : '';
-        final ep = RegExp(r'\bE(\d{1,2})\b').firstMatch(row);
+        // S01E05 style first, then the bare E05 row marker.
+        final ep = RegExp(r'\bS\d{1,2}E(\d{1,3})\b', caseSensitive: false)
+                .firstMatch(row) ??
+            RegExp(r'\bE(\d{1,3})\b').firstMatch(row);
         if (ep != null) {
-          label = label.startsWith('Watch')
-              ? 'Watch (full season)'
-              : 'E${ep.group(1)!.padLeft(2, '0')} - $label';
+          // Finding 108: keep the episode marker on Watch rows
+          // too. Rewriting them all to "Watch (full season)"
+          // destroyed the identity the resolver needs when
+          // per-episode watch URLs differ.
+          label = 'E${ep.group(1)!.padLeft(2, '0')} - $label';
         }
       }
       // Skip bare-homepage links (e.g. the "4K Movies" nav link to
@@ -303,8 +389,13 @@ class HdHub4uProvider implements ContentProvider {
       final uri = Uri.tryParse(href);
       if (uri == null || uri.path.isEmpty || uri.path == '/') continue;
       final host = uri.host.toLowerCase();
+      // Finding 108: dedupe key includes the episode marker, so
+      // one shared season-player URL still yields one row per
+      // episode (the resolver needs every marker to prove the
+      // URL is genuinely shared).
+      final seenKey = '$href|${episodeMarkerOfLabel(label) ?? ''}';
       if (_isHost(host, _downloadHosts)) {
-        if (seen.add(href)) {
+        if (seen.add(seenKey)) {
           links.add(ProviderLink(
             label: label.isEmpty ? 'Download' : label,
             url: href,
@@ -312,7 +403,7 @@ class HdHub4uProvider implements ContentProvider {
           ));
         }
       } else if (_isHost(host, _watchHosts)) {
-        if (seen.add(href)) {
+        if (seen.add(seenKey)) {
           links.add(ProviderLink(
             label: label.isEmpty ? 'Watch Online' : label,
             url: href,
@@ -329,6 +420,116 @@ class HdHub4uProvider implements ContentProvider {
       if (host == h || host.endsWith('.$h')) return true;
     }
     return false;
+  }
+
+
+  /// Session cache of confirmed Watch Online URLs, keyed by
+  /// title|year|tv|season|episode. Only positive results are cached.
+  static final Map<String, String> _watchUrlCache = {};
+
+  /// Finds a Watch Online player URL for [title] on HDHub4u, or null
+  /// when the title/episode is not there or carries no watch link.
+  ///
+  /// Used to offer an availability-gated "HDHub4u Hindi Watch" server:
+  /// the server only shows when this returns a real player URL
+  /// (playdrive.vip / hdstream4u.com / hdplay4u.* — verified live
+  /// 2026-12-28 on Avengers Endgame and Game of Thrones S1).
+  Future<String?> resolveWatchUrl({
+    required String title,
+    String year = '',
+    bool isTv = false,
+    int season = 1,
+    int episode = 1,
+  }) async {
+    final key = '${title.toLowerCase()}|$year|$isTv|$season|$episode';
+    final cached = _watchUrlCache[key];
+    if (cached != null) return cached;
+    try {
+      final listings = await search(title);
+      if (listings.isEmpty) return null;
+      final titleWords = title
+          .toLowerCase()
+          .split(RegExp(r'[^a-z0-9]+'))
+          .where((w) => w.isNotEmpty)
+          .toList();
+      int score(ProviderListing l) {
+        var value = 0;
+        final hay = '${l.title} ${l.postUrl}'.toLowerCase();
+        if (titleWords.every((w) => hay.contains(w))) value += 40;
+        if (isTv) {
+          if (l.mediaKind == 'tv') value += 10;
+          final seasonRe = RegExp(
+              '(season\\s*0?$season\\b|s0?$season\\b)');
+          if (seasonRe.hasMatch(hay)) value += 30;
+        } else if (l.mediaKind == 'movie') {
+          value += 10;
+        }
+        if (hay.contains('hindi')) value += 10;
+        final listingYear = int.tryParse(l.year);
+        final wantedYear = int.tryParse(year);
+        if (listingYear != null && wantedYear != null) {
+          final diff = (listingYear - wantedYear).abs();
+          if (diff == 0) {
+            value += 20;
+          } else if (diff == 1) {
+            value += 8;
+          } else {
+            value -= 15;
+          }
+        }
+        return value;
+      }
+
+      // Finding 147: season/kind/year/title are hard gates.
+      final ranked = listings.where((l) {
+        final hay = '${l.title} ${l.postUrl}'.toLowerCase();
+        if (!titleWords.every(
+            (w) => _normWords(hay).toSet().contains(w))) {
+          return false;
+        }
+        if (isTv && l.mediaKind == 'movie') return false;
+        if (!isTv && l.mediaKind == 'tv') return false;
+        if (isTv) {
+          final seasonRe =
+              RegExp('(season\\s*0?$season\\b|s0?$season\\b)');
+          if (!seasonRe.hasMatch(hay)) return false;
+        }
+        final listingYear = int.tryParse(l.year);
+        final wantedYear = int.tryParse(year);
+        if (listingYear != null &&
+            wantedYear != null &&
+            (listingYear - wantedYear).abs() > 1) {
+          return false;
+        }
+        return true;
+      }).toList()
+        ..sort((a, b) => score(b).compareTo(score(a)));
+      for (final listing in ranked.take(3)) {
+        if (score(listing) < 40) continue;
+        final links = await fetchLinks(listing);
+        final watchLinks = links.where((l) => l.kind == 'watch').toList();
+        if (watchLinks.isEmpty) continue;
+        // Finding 108: select the requested episode's watch
+        // link. Per-episode rows may carry different URLs; a
+        // shared season player is used only when every marked
+        // row points at the same URL. No match = try the next
+        // listing, never cache another episode's URL under this
+        // episode's key.
+        final url = pickHdHubWatchUrl(
+          [
+            for (final l in watchLinks) (label: l.label, url: l.url),
+          ],
+          isTv: isTv,
+          episode: episode,
+        );
+        if (url == null) continue;
+        _watchUrlCache[key] = url;
+        return url;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Last resort so the user can always open the post itself in the player.

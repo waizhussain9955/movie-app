@@ -2,6 +2,7 @@ package com.waiz.streammax
 
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
@@ -14,6 +15,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.StatFs
 import android.view.KeyEvent
 import androidx.core.app.ActivityCompat
@@ -36,6 +39,23 @@ import java.io.File
 import kotlin.math.roundToInt
 
 class MainActivity : FlutterFragmentActivity() {
+    private var pushChannel: MethodChannel? = null
+
+    // Finding 127: foreground-notification tap carries routing data.
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val data = HashMap<String, String>()
+        intent.extras?.keySet()?.forEach { key ->
+            if (key.startsWith("push_")) {
+                data[key.removePrefix("push_")] =
+                    intent.extras?.getString(key) ?: ""
+            }
+        }
+        if (data.isNotEmpty()) {
+            pushChannel?.invokeMethod("notificationTap", data)
+        }
+    }
     private val UPDATER_CHANNEL = "com.waiz.streammax/updater"
     private val AUDIO_CHANNEL = "com.waiz.streammax/audio"
     private val NETWORK_CHANNEL = "com.waiz.streammax/network"
@@ -45,6 +65,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     // Media waiting for a Cast session to connect.
     private var pendingCast: Map<String, Any?>? = null
+    private var pendingCastResult: MethodChannel.Result? = null
     private var castListener: SessionManagerListener<CastSession>? = null
 
     private var audioChannel: MethodChannel? = null
@@ -53,6 +74,25 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Finding 169: create the push channel at app start so
+        // background FCM (manifest default channel) and foreground
+        // notifications share one channel/importance.
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE)
+                    as NotificationManager
+                if (manager.getNotificationChannel("streammax_push") == null) {
+                    manager.createNotificationChannel(
+                        NotificationChannel(
+                            "streammax_push",
+                            "Notifications",
+                            NotificationManager.IMPORTANCE_HIGH
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
 
         // 1. Updater channel (APK installation)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL).setMethodCallHandler { call, result ->
@@ -62,7 +102,43 @@ class MainActivity : FlutterFragmentActivity() {
                     if (filePath != null) {
                         try {
                             val file = File(filePath)
-                            if (file.exists()) {
+                            // Finding 67: only install .apk files from
+                            // the app's own updates cache subfolder
+                            // (canonical path, so ../ cannot escape).
+                            // Anything else is refused, never handed
+                            // to the package installer.
+                            val updatesDir = File(cacheDir, "updates")
+                                .canonicalFile
+                            val canonical = file.canonicalFile
+                            val allowed = canonical.name
+                                .endsWith(".apk", ignoreCase = true) &&
+                                canonical.path.startsWith(
+                                    updatesDir.path + File.separator
+                                )
+                            if (!allowed) {
+                                result.error(
+                                    "INVALID_PATH",
+                                    "APK path is not in the updates folder",
+                                    null
+                                )
+                            } else if (file.exists()) {
+                                // Finding 219: unknown-apps permission.
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                    !packageManager.canRequestPackageInstalls()
+                                ) {
+                                    val settingsIntent = Intent(
+                                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:$packageName")
+                                    ).apply {
+                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                    }
+                                    startActivity(settingsIntent)
+                                    result.error(
+                                        "INSTALL_PERMISSION",
+                                        "Allow install from StreamMax, then tap Update again",
+                                        null
+                                    )
+                                } else {
                                 val intent = Intent(Intent.ACTION_VIEW).apply {
                                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
                                     val uri: Uri = FileProvider.getUriForFile(
@@ -74,6 +150,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 }
                                 startActivity(intent)
                                 result.success(true)
+                                }
                             } else {
                                 result.error("FILE_NOT_FOUND", "APK file does not exist at $filePath", null)
                             }
@@ -139,10 +216,27 @@ class MainActivity : FlutterFragmentActivity() {
             when (call.method) {
                 "isWifiConnected" -> {
                     val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                    val net = cm?.activeNetwork
-                    val caps = if (net != null) cm.getNetworkCapabilities(net) else null
-                    val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
-                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+                    // Finding 167: scan all networks (VPN hides the
+                    // underlying Wi-Fi from activeNetwork) and require
+                    // NOT_METERED so a mobile hotspot does not count.
+                    var isWifi = false
+                    if (cm != null) {
+                        for (network in cm.allNetworks) {
+                            val caps = cm.getNetworkCapabilities(network)
+                                ?: continue
+                            val transportOk =
+                                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                            if (transportOk &&
+                                caps.hasCapability(
+                                    NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+                                caps.hasCapability(
+                                    NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                                isWifi = true
+                                break
+                            }
+                        }
+                    }
                     result.success(isWifi)
                 }
                 "openCastSettings" -> {
@@ -181,6 +275,7 @@ class MainActivity : FlutterFragmentActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOAD_CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> {
+                  try {
                     requestNotificationPermissionIfNeeded()
                     DownloadForegroundService.start(
                         this,
@@ -190,8 +285,12 @@ class MainActivity : FlutterFragmentActivity() {
                         call.argument<Int>("progress") ?: -1
                     )
                     result.success(true)
+                  } catch (e: Exception) {
+                    result.error("FGS_START_FAILED", e.message, null)
+                  }
                 }
                 "update" -> {
+                  try {
                     DownloadForegroundService.update(
                         this,
                         call.argument<String>("title") ?: "Downloading",
@@ -200,10 +299,26 @@ class MainActivity : FlutterFragmentActivity() {
                         call.argument<Int>("progress") ?: -1
                     )
                     result.success(true)
+                  } catch (e: Exception) {
+                    result.error("FGS_UPDATE_FAILED", e.message, null)
+                  }
                 }
                 "stop" -> {
                     DownloadForegroundService.stop(this)
                     result.success(true)
+                }
+                "isBatteryExempt" -> {
+                    try {
+                        val pm = getSystemService(Context.POWER_SERVICE)
+                            as android.os.PowerManager
+                        result.success(
+                            Build.VERSION.SDK_INT <
+                                Build.VERSION_CODES.M ||
+                                pm.isIgnoringBatteryOptimizations(packageName)
+                        )
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
                 }
                 "requestBatteryExemption" -> {
                     // Ask Android to exempt StreamMax from battery
@@ -249,13 +364,20 @@ class MainActivity : FlutterFragmentActivity() {
                         val castContext = CastContext.getSharedInstance(this)
                         val session = castContext.sessionManager.currentCastSession
                         if (session != null && session.isConnected) {
-                            loadCastMedia(session, media)
-                            result.success("playing")
+                            // Only claim success when the receiver
+                            // actually accepts the media load.
+                            loadCastMedia(session, media) { ok ->
+                                result.success(if (ok) "playing" else "error:load_failed")
+                            }
                         } else {
+                            // Never overwrite a still-pending cast:
+                            // its Dart future would hang forever
+                            // (finding 53).
+                            completePendingCast("error:cancelled")
                             pendingCast = media
+                            pendingCastResult = result
                             ensureCastListener(castContext)
                             showCastPicker()
-                            result.success("picker")
                         }
                     } catch (e: Exception) {
                         result.success("error:${e.message}")
@@ -277,7 +399,8 @@ class MainActivity : FlutterFragmentActivity() {
         // 7. Foreground push display. FCM does not show a tray
         // notification while the app is open, so Dart asks us to post
         // one natively with the StreamMax icon.
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.waiz.streammax/push").setMethodCallHandler { call, result ->
+        pushChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.waiz.streammax/push")
+        pushChannel?.setMethodCallHandler { call, result ->
             if (call.method == "show") {
                 try {
                     val title = call.argument<String>("title") ?: "StreamMax"
@@ -298,6 +421,8 @@ class MainActivity : FlutterFragmentActivity() {
                     val openIntent = Intent(this, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
                             Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        val data = call.argument<Map<String, String>>("data")
+                        data?.forEach { (k, v) -> putExtra("push_$k", v) }
                     }
                     val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -343,25 +468,62 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    // Completes the pending cast call exactly once (finding 53).
+    // Every exit path -- picker dismissed, session failed/ended,
+    // a newer cast tap, activity destroyed -- goes through here so
+    // the Dart future can never hang.
+    private fun completePendingCast(value: String) {
+        val result = pendingCastResult
+        pendingCast = null
+        pendingCastResult = null
+        try {
+            result?.success(value)
+        } catch (e: Exception) {}
+    }
+
     private fun ensureCastListener(castContext: CastContext) {
         if (castListener != null) return
         val listener = object : SessionManagerListener<CastSession> {
             override fun onSessionStarted(session: CastSession, sessionId: String) {
-                pendingCast?.let { loadCastMedia(session, it) }
+                val media = pendingCast
+                val result = pendingCastResult
                 pendingCast = null
+                pendingCastResult = null
+                if (media != null) {
+                    loadCastMedia(session, media) { ok ->
+                        result?.success(if (ok) "playing" else "error:load_failed")
+                    }
+                }
             }
             override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
-                pendingCast?.let { loadCastMedia(session, it) }
+                val media = pendingCast
+                val result = pendingCastResult
                 pendingCast = null
+                pendingCastResult = null
+                if (media != null) {
+                    loadCastMedia(session, media) { ok ->
+                        result?.success(if (ok) "playing" else "error:load_failed")
+                    }
+                }
             }
             override fun onSessionStarting(session: CastSession) {}
             override fun onSessionStartFailed(session: CastSession, error: Int) {
-                pendingCast = null
+                completePendingCast("error:session_failed")
             }
             override fun onSessionEnding(session: CastSession) {}
-            override fun onSessionEnded(session: CastSession, error: Int) {}
+            override fun onSessionEnded(session: CastSession, error: Int) {
+                // Only completes a still-pending cast; after a
+                // normal cast this is a no-op (pending is null).
+                if (pendingCastResult != null) {
+                    completePendingCast("error:cancelled")
+                }
+            }
             override fun onSessionResuming(session: CastSession, sessionId: String) {}
-            override fun onSessionResumeFailed(session: CastSession, error: Int) {}
+            override fun onSessionResumeFailed(session: CastSession, error: Int) {
+                if (pendingCastResult != null) {
+                    completePendingCast("error:session_failed")
+                }
+            }
             override fun onSessionSuspended(session: CastSession, reason: Int) {}
         }
         castListener = listener
@@ -378,13 +540,45 @@ class MainActivity : FlutterFragmentActivity() {
                 )
             )
             .build()
-        val dialog = MediaRouteChooserDialogFragment()
+        val dialog = CastPickerDialogFragment()
         dialog.routeSelector = selector
+        dialog.onDismissed = {
+            // The picker also dismisses when a route IS chosen, so
+            // do not cancel immediately: give the session a moment
+            // to start, then cancel only if this same cast is
+            // still pending with no session at all (user backed
+            // out of the picker, finding 53).
+            val pendingAtDismiss = pendingCastResult
+            if (pendingAtDismiss != null) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    try {
+                        val session = CastContext.getSharedInstance(this)
+                            .sessionManager.currentCastSession
+                        if (pendingCastResult === pendingAtDismiss &&
+                            session == null
+                        ) {
+                            completePendingCast("error:cancelled")
+                        }
+                    } catch (e: Exception) {
+                        if (pendingCastResult === pendingAtDismiss) {
+                            completePendingCast("error:cancelled")
+                        }
+                    }
+                }, 1500)
+            }
+        }
         dialog.show(supportFragmentManager, "cast_picker")
     }
 
-    private fun loadCastMedia(session: CastSession, media: Map<String, Any?>) {
-        val url = media["url"] as? String ?: return
+    private fun loadCastMedia(
+        session: CastSession,
+        media: Map<String, Any?>,
+        onResult: (Boolean) -> Unit
+    ) {
+        val url = media["url"] as? String ?: run {
+            onResult(false)
+            return
+        }
         val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
             putString(MediaMetadata.KEY_TITLE, media["title"] as? String ?: "StreamMax")
             (media["poster"] as? String)?.let {
@@ -401,7 +595,14 @@ class MainActivity : FlutterFragmentActivity() {
             .setAutoplay(true)
             .setCurrentTime(media["positionMs"] as? Long ?: 0L)
             .build()
-        session.remoteMediaClient?.load(request)
+        val client = session.remoteMediaClient
+        if (client == null) {
+            onResult(false)
+            return
+        }
+        client.load(request).setResultCallback { result ->
+            onResult(result.status.isSuccess)
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -469,6 +670,17 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        // Do not leave our session listener (holding this activity)
+        // registered in CastContext, and never leave a cast call
+        // pending (finding 53).
+        castListener?.let { listener ->
+            try {
+                CastContext.getSharedInstance(this).sessionManager
+                    .removeSessionManagerListener(listener, CastSession::class.java)
+            } catch (e: Exception) {}
+            castListener = null
+        }
+        completePendingCast("error:cancelled")
         volumeReceiver?.let {
             try {
                 unregisterReceiver(it)
@@ -476,5 +688,17 @@ class MainActivity : FlutterFragmentActivity() {
             volumeReceiver = null
         }
         super.onDestroy()
+    }
+}
+
+// Cast device picker that reports dismissal, so backing out of
+// the picker completes the pending cast call instead of leaving
+// the Dart future hanging (finding 53).
+class CastPickerDialogFragment : MediaRouteChooserDialogFragment() {
+    var onDismissed: (() -> Unit)? = null
+
+    override fun onDismiss(dialog: DialogInterface) {
+        super.onDismiss(dialog)
+        onDismissed?.invoke()
     }
 }

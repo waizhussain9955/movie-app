@@ -1,0 +1,1 @@
+{"rewrites":[{"destination":"/api/turboapi?endpoint=stream","source":"/api/stream"},{"destination":"/api/turboapi?endpoint=stream/:path*","source":"/api/stream/:path*"},{"destination":"/api/turboapi?endpoint=view","source":"/api/view"},{"destination":"/api/turboapi?endpoint=ads","source":"/api/ads"},{"destination":"/api/turboapi?endpoint=presence","source":"/api/presence"}]}

@@ -33,7 +33,7 @@
 - About: logo, StreamMax TV, Version 1.0.0, About, Features, Terms & Conditions, Privacy Policy, Contact.
 
 ## Servers and Player
-- Server 1 HD: VidLink. Server 2 HD: VidSrc Buzz. Server 3 HD: VidSrc Net. HD Hindi: play4u.org by IMDb ID.
+- Backend Phase 5 (2026-12-29): TV reads the same `servers.json` as mobile + website (`streammax_tv/lib/server_config.dart`, cached 7 days, built-in defaults mirror the shipped lineup). Details shows English Server 1-5, then HD Hindi Server 1-5 once the IMDb id is known; real names hidden, provider servers (mobile-only) skipped, backups fill missing-template slots. Player allow-list = existing trusted hosts + visible config hosts. History Play and Resume use English Server 1 from the config. Remote/focus rules unchanged: same focus buttons, first button autofocus, OK plays directly.
 - Ads blocked: trusted-domain navigation only, untrusted iframes/popups removed, casino/gift/QR ad elements removed.
 - Remote: OK / Play / Pause toggles play-pause (native center tap, player only). Arrows seek/volume.
 - Caption / language / quality: press 1 = caption, 2 = language, 3 = quality. Red circle appears, arrows move it, OK selects, Back or 0 removes it.

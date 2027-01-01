@@ -20,6 +20,11 @@ class MovieBoxService {
   static final Map<String, String> _streamCache = {};
   static String? _cachedToken;
   static DateTime? _tokenFetchedAt;
+  static Future<void>? _tokenInFlight;
+  static void _invalidateToken() {
+    _cachedToken = null;
+    _tokenFetchedAt = null;
+  }
 
   static const Map<String, String> _baseHeaders = {
     'Origin': 'https://movie-box.co',
@@ -33,6 +38,7 @@ class MovieBoxService {
   static final Map<int, Map<String, String>> _knownHindiDubs = {
     // Money Heist (La Casa de Papel) - TMDB 71446 (All 5 Seasons Hindi)
     71446: {
+      'type': 'tv',
       'subjectId': '7147213651240699592',
       'detailPath': 'money-heist-hindi-0A6xcmujYv8',
     },
@@ -44,76 +50,91 @@ class MovieBoxService {
     // ("AVENGERS", a Nigerian Yoruba film with no dubs at all) and no Hindi
     // subject for the 2012 film exists on MovieBox — see README.
     299534: {
+      'type': 'movie',
       'subjectId': '2001358232157047888',
       'detailPath': 'avengers-endgame-encore-hindi-cSWV900fQn2',
     },
     // Breaking Bad - TMDB 1396 (All 5 Seasons)
     1396: {
+      'type': 'tv',
       'subjectId': '6207982430134357800',
       'detailPath': 'breaking-bad-ej6Bp0MCAo7',
     },
     // Stranger Things - TMDB 66732 (All Seasons)
     66732: {
+      'type': 'tv',
       'subjectId': '4956801153355891744',
       'detailPath': 'stranger-things-wsymkZvcaU5',
     },
     // The Boys - TMDB 76479 (All Seasons)
     76479: {
+      'type': 'tv',
       'subjectId': '5139196938264400928',
       'detailPath': 'the-boys-c8bx84KzD76',
     },
     // Pirates of the Caribbean: The Curse of the Black Pearl - TMDB 22 (Hindi dub)
     22: {
+      'type': 'movie',
       'subjectId': '88077511741112392',
       'detailPath': 'pirates-of-the-caribbean-hindi-WBS0aZxov6',
     },
     // Pirates of the Caribbean: Dead Man's Chest - TMDB 58 (Hindi dub, verified live)
     58: {
+      'type': 'movie',
       'subjectId': '397208987072087184',
       'detailPath': 'pirates-of-the-caribbean-dead-mans-chest-hindi-y7pvPXIdlt',
     },
     // Pirates of the Caribbean: At World's End - TMDB 285 (Hindi dub, verified live)
     285: {
+      'type': 'movie',
       'subjectId': '7612860482231631704',
       'detailPath': 'pirates-of-the-caribbean-at-worlds-end-SDaLwWRYm49',
     },
     // Pirates of the Caribbean: On Stranger Tides - TMDB 1865 (Hindi dub, verified live)
     1865: {
+      'type': 'movie',
       'subjectId': '3988161186830450952',
       'detailPath': 'pirates-of-the-caribbean-on-stranger-tides-UosqkbSOBK4',
     },
     // Pirates of the Caribbean: Dead Men Tell No Tales - TMDB 166426 (Hindi dub, verified live)
     166426: {
+      'type': 'movie',
       'subjectId': '6623011621453661232',
       'detailPath': 'pirates-of-the-caribbean-dead-men-tell-no-tales-hindi-WliHXEJsfT7',
     },
     // My Demon - TMDB 218539 (Hindi dub, verified live: S1E1/E2/E8 MP4 360/720/1080)
     218539: {
+      'type': 'tv',
       'subjectId': '8598850449111924848',
       'detailPath': 'my-demon-hindi-SfaaEeePcfa',
     },
     // Queen of Tears - TMDB 215720 (Hindi dub, verified live: S1E1/E2/E8 MP4 360/720/1080)
     215720: {
+      'type': 'tv',
       'subjectId': '448518584629952800',
       'detailPath': 'queen-of-tears-hindi-o4wiCcDd8x',
     },
     // Crash Landing on You - TMDB 94796 (Hindi dub, verified live: S1E1/E2/E8 MP4 360/480/1080)
     94796: {
+      'type': 'tv',
       'subjectId': '13309505576601376',
       'detailPath': 'crash-landing-on-you-hindi-ad4mbjnXY',
     },
     // Alchemy of Souls - TMDB 135157 (Hindi dub S1, verified live: S1E1/E2/E8 MP4 480 only)
     135157: {
+      'type': 'tv',
       'subjectId': '706553840136512104',
       'detailPath': 'alchemy-of-souls-hindi-YmaCQzu1cQ',
     },
     // Guardian: The Lonely and Great God (Goblin) - TMDB 67915 (Hindi dub, verified live: S1E1/E2/E8 MP4 720 only)
     67915: {
+      'type': 'tv',
       'subjectId': '8546195331179054264',
       'detailPath': 'guardian-the-lonely-and-great-god-hindi-QAtl8mfFjba',
     },
     // Vincenzo - TMDB 117376 (Hindi dub, verified live: S1E1/E2/E8 MP4 360/480/1080)
     117376: {
+      'type': 'tv',
       'subjectId': '1152403551952454480',
       'detailPath': 'vincenzo-ORQ7jMg18n1',
     },
@@ -128,6 +149,7 @@ class MovieBoxService {
     // which MovieBox has no match for; it is indexed under its original
     // Urdu name (subjectId/detailPath verified live, S1E1/E2/E7 all MP4).
     233732: {
+      'type': 'tv',
       'subjectId': '8404920515034499792',
       'detailPath': 'jo-bachay-hain-sang-samait-lo-48BzEZKCS0a',
     },
@@ -139,11 +161,80 @@ class MovieBoxService {
     } catch (_) {}
   }
 
+  /// True when a stream's real duration is implausibly short for the
+  /// title it claims to be — the MovieBox legacy/unofficial-client
+  /// dummy is a ~23 second "version discontinued" notice served in
+  /// place of a feature film or episode (proven on Minnal Murali,
+  /// 2026-12-28). Conservative by design so real short content is
+  /// never rejected:
+  /// - expected runtime unknown or under 20 minutes: never dummy;
+  /// - otherwise dummy only when the stream is under 5 minutes AND
+  ///   under 15% of the expected runtime.
+  static bool isDummyDuration({
+    required double durationSeconds,
+    required int? expectedRuntimeMinutes,
+  }) {
+    if (durationSeconds <= 0) return false;
+    if (expectedRuntimeMinutes == null || expectedRuntimeMinutes < 20) {
+      return false;
+    }
+    final expectedSeconds = expectedRuntimeMinutes * 60.0;
+    return durationSeconds < 300 && durationSeconds < expectedSeconds * 0.15;
+  }
+
+  /// Drops a cached stream URL (e.g. a dummy notice the player
+  /// rejected) so a retry re-resolves instead of replaying it.
+  static void evictCachedStreamUrl(String streamUrl) {
+    _streamCache.removeWhere((_, url) => url == streamUrl);
+  }
+
+  static double? _streamDurationSeconds(Map<String, dynamic> stream) {
+    for (final key in const [
+      'durationSeconds',
+      'duration_seconds',
+      'duration',
+      'length',
+    ]) {
+      final raw = stream[key];
+      final value = raw is num ? raw.toDouble() : double.tryParse('${raw ?? ''}');
+      if (value == null || value <= 0) continue;
+      // Values far beyond any film runtime are milliseconds.
+      return value > 20000 ? value / 1000 : value;
+    }
+    return null;
+  }
+
+  static bool _isDummyStream(
+    Map<String, dynamic> stream,
+    int? expectedRuntimeMinutes,
+  ) {
+    final duration = _streamDurationSeconds(stream);
+    if (duration != null &&
+        isDummyDuration(
+          durationSeconds: duration,
+          expectedRuntimeMinutes: expectedRuntimeMinutes,
+        )) {
+      return true;
+    }
+    // No duration field: a feature-length title (>= 60 min expected)
+    // cannot be a file under 12 MB at any offered resolution; the
+    // ~23s notice is only a few MB. Episodes/short titles are exempt.
+    if (expectedRuntimeMinutes != null && expectedRuntimeMinutes >= 60) {
+      final bytes = int.tryParse((stream['size'] ?? '').toString());
+      if (bytes != null && bytes > 0 && bytes < 12 * 1024 * 1024) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static Future<Map<String, String>> _getAuthHeaders() async {
     final now = DateTime.now();
     if (_cachedToken == null ||
         _tokenFetchedAt == null ||
         now.difference(_tokenFetchedAt!).inMinutes >= 20) {
+      // Finding 149: single in-flight token fetch.
+      _tokenInFlight ??= () async {
       try {
         final tokenRes = await http
             .get(
@@ -153,6 +244,7 @@ class MovieBoxService {
               headers: _baseHeaders,
             )
             .timeout(const Duration(seconds: 6));
+        if (tokenRes.statusCode != 200) return;
         final xUser = tokenRes.headers['x-user'];
         if (xUser != null && xUser.isNotEmpty) {
           final parsed = json.decode(xUser) as Map<String, dynamic>;
@@ -164,7 +256,11 @@ class MovieBoxService {
         }
       } catch (e) {
         debugPrint('[MovieBox] Token fetch notice: $e');
+      } finally {
+        _tokenInFlight = null;
       }
+      }();
+      await _tokenInFlight;
     }
 
     return {
@@ -232,17 +328,34 @@ class MovieBoxService {
       final candClean = _normalizeTitle(candTitle);
       if (candClean.isEmpty) continue;
 
-      final candWords = candClean.split(' ').where((w) => w.isNotEmpty).toSet();
+      // Identity gates first: a Hindi bonus must never override a wrong
+      // title/year/type. Match on the tag-stripped title so a [Hindi]
+      // tag cannot count as a title word.
+      final candWords =
+          candNoTag.split(' ').where((w) => w.isNotEmpty).toSet();
       var matches = 0;
       for (final qw in queryWords) {
-        if (candWords.contains(qw) || candClean.contains(qw)) {
-          matches++;
-        }
+        // Whole-token match only: "it" must not match inside "little"
+        // and "up" must not match inside "superman". A prefix match is
+        // allowed only for long words (e.g. plurals/possessives).
+        final hit = candWords.contains(qw) ||
+            (qw.length >= 5 &&
+                candWords.any((cw) =>
+                    cw.length >= 5 &&
+                    (cw.startsWith(qw) || qw.startsWith(cw))));
+        if (hit) matches++;
       }
       final minNeeded = queryWords.length <= 2
           ? queryWords.length
           : (queryWords.length * 0.65).ceil();
       if (matches < minNeeded) continue;
+      // Short titles need an exact or phrase-prefix identity, not just
+      // the same word buried in a longer unrelated title.
+      if (queryWords.length <= 2 &&
+          candNoTag != queryClean &&
+          !candNoTag.startsWith('$queryClean ')) {
+        continue;
+      }
 
       var score = matches * 20;
       if (candClean == queryClean || candNoTag == queryClean) {
@@ -252,9 +365,15 @@ class MovieBoxService {
         score += 50;
       }
 
-      if (preferHindi &&
-          (candLower.contains('hindi') || candLower.contains('[hi]'))) {
+      final hindiTagged =
+          candLower.contains('hindi') || candLower.contains('[hi]');
+      if (preferHindi && hindiTagged) {
         score += 45;
+      }
+      // Language lock: English manga ho to Hindi-tagged dub
+      // candidate khud nahi uthaya jayega.
+      if (!preferHindi && hindiTagged && !queryClean.contains('hindi')) {
+        continue;
       }
 
       final releaseStr = (item['releaseDate'] ?? '').toString();
@@ -267,12 +386,16 @@ class MovieBoxService {
         } else if ((candYear - targetYear).abs() <= 1) {
           score += 20;
         } else {
-          score -= 15;
+          // Same-name remake/sequel from another year: reject, a
+          // language bonus must not resurrect it.
+          continue;
         }
       }
 
       final st = item['subjectType'];
-      if ((isTv && st == 2) || (!isTv && st == 1)) {
+      if (st == 1 || st == 2) {
+        final candIsTv = st == 2;
+        if (candIsTv != isTv) continue;
         score += 15;
       }
       scored.add((item, score));
@@ -286,11 +409,20 @@ class MovieBoxService {
   static Map<String, dynamic>? pickBestMp4Stream(
     List<dynamic> streams, {
     String preferredQuality = '720p',
+    int? expectedRuntimeMinutes,
   }) {
     final valid = streams.whereType<Map>().map((s) => Map<String, dynamic>.from(s)).where((s) {
       final url = (s['url'] ?? '').toString().toLowerCase();
       final locked = s['vipLocked'] == true;
-      return url.startsWith('http') && !locked && (url.contains('.mp4') || (s['format'] ?? '').toString().toUpperCase() == 'MP4');
+      if (!url.startsWith('http') ||
+          locked ||
+          !(url.contains('.mp4') ||
+              (s['format'] ?? '').toString().toUpperCase() == 'MP4')) {
+        return false;
+      }
+      // Reject the ~23s legacy-notice dummy at selection time when
+      // the stream object itself carries duration/size evidence.
+      return !_isDummyStream(s, expectedRuntimeMinutes);
     }).toList();
 
     if (valid.isEmpty) return null;
@@ -330,6 +462,8 @@ class MovieBoxService {
     int episode = 1,
     String preferredQuality = '720p',
     bool isHindiDubConfirmed = false,
+    int? expectedRuntimeMinutes,
+    bool retriedAuth = false,
   }) async {
     final uri = isTv
         ? Uri.parse(
@@ -361,6 +495,21 @@ class MovieBoxService {
         )
         .timeout(const Duration(seconds: 8));
 
+    if ((res.statusCode == 401 || res.statusCode == 403) && !retriedAuth) {
+      _invalidateToken();
+      return _fetchPlayForSubject(
+        subjectId: subjectId,
+        detailPath: detailPath,
+        authHeaders: await _getAuthHeaders(),
+        isTv: isTv,
+        season: season,
+        episode: episode,
+        preferredQuality: preferredQuality,
+        isHindiDubConfirmed: isHindiDubConfirmed,
+        expectedRuntimeMinutes: expectedRuntimeMinutes,
+        retriedAuth: true,
+      );
+    }
     if (res.statusCode != 200) return null;
     final data = json.decode(res.body);
     final rawStreams = data['data']?['streams'];
@@ -369,6 +518,7 @@ class MovieBoxService {
     final selected = pickBestMp4Stream(
       rawStreams,
       preferredQuality: preferredQuality,
+      expectedRuntimeMinutes: expectedRuntimeMinutes,
     );
     if (selected == null || selected['url'] == null) return null;
 
@@ -385,8 +535,9 @@ class MovieBoxService {
 
   static Future<List<dynamic>> _searchKeyword(
     String keyword,
-    Map<String, String> authHeaders,
-  ) async {
+    Map<String, String> authHeaders, {
+    bool retriedAuth = false,
+  }) async {
     try {
       final res = await http
           .post(
@@ -402,6 +553,11 @@ class MovieBoxService {
             })),
           )
           .timeout(const Duration(seconds: 8));
+      if ((res.statusCode == 401 || res.statusCode == 403) && !retriedAuth) {
+        _invalidateToken();
+        return _searchKeyword(keyword, await _getAuthHeaders(),
+            retriedAuth: true);
+      }
       if (res.statusCode != 200) return const [];
       final parsed = json.decode(res.body);
       return (parsed['data']?['items'] as List?) ?? const [];
@@ -422,12 +578,15 @@ class MovieBoxService {
     bool preferHindi = false,
     bool requireConfirmedHindi = false,
     String preferredQuality = '720p',
+    int? expectedRuntimeMinutes,
   }) async {
     try {
       final authHeaders = await _getAuthHeaders();
 
       // Fast path for pre-mapped popular multi-audio dubs
-      if (tmdbId != null && _knownHindiDubs.containsKey(tmdbId)) {
+      if (preferHindi &&
+          tmdbId != null &&
+          _knownHindiDubs[tmdbId]?['type'] == (isTv ? 'tv' : 'movie')) {
         final info = _knownHindiDubs[tmdbId]!;
         final knownMatch = await _fetchPlayForSubject(
           subjectId: info['subjectId']!,
@@ -438,12 +597,18 @@ class MovieBoxService {
           episode: episode,
           preferredQuality: preferredQuality,
           isHindiDubConfirmed: true,
+          expectedRuntimeMinutes: expectedRuntimeMinutes,
         );
         if (knownMatch != null) return knownMatch;
       }
 
       // Fast path for pre-mapped titles indexed under a different name
-      if (tmdbId != null && _knownTitles.containsKey(tmdbId)) {
+      if (tmdbId != null &&
+          _knownTitles[tmdbId]?['type'] == (isTv ? 'tv' : 'movie') &&
+          (preferHindi ||
+              !(_knownTitles[tmdbId]!['detailPath'] ?? '')
+                  .toLowerCase()
+                  .contains('hindi'))) {
         final info = _knownTitles[tmdbId]!;
         final knownMatch = await _fetchPlayForSubject(
           subjectId: info['subjectId']!,
@@ -454,6 +619,7 @@ class MovieBoxService {
           episode: episode,
           preferredQuality: preferredQuality,
           isHindiDubConfirmed: false,
+          expectedRuntimeMinutes: expectedRuntimeMinutes,
         );
         if (knownMatch != null) return knownMatch;
       }
@@ -509,6 +675,9 @@ class MovieBoxService {
                   headers: authHeaders,
                 )
                 .timeout(const Duration(seconds: 5));
+            if (detRes.statusCode == 401 || detRes.statusCode == 403) {
+              _invalidateToken();
+            }
             if (detRes.statusCode == 200) {
               final detData = json.decode(detRes.body);
               final dubs = detData['data']?['subject']?['dubs'] as List? ?? [];
@@ -544,6 +713,7 @@ class MovieBoxService {
           episode: episode,
           preferredQuality: preferredQuality,
           isHindiDubConfirmed: hindiConfirmed,
+          expectedRuntimeMinutes: expectedRuntimeMinutes,
         );
         if (match != null) return match;
       }
@@ -561,6 +731,7 @@ class MovieBoxService {
     int episode = 1,
     String? title,
     String? year,
+    int? expectedRuntimeMinutes,
   }) async {
     final cacheKey = '${tmdbId}_${isTv}_${season}_${episode}_${title ?? ''}';
     if (_streamCache.containsKey(cacheKey)) {
@@ -568,7 +739,7 @@ class MovieBoxService {
     }
 
     final info = _knownHindiDubs[tmdbId];
-    if (info != null) {
+    if (info != null && info['type'] == (isTv ? 'tv' : 'movie')) {
       try {
         final authHeaders = await _getAuthHeaders();
         final knownMatch = await _fetchPlayForSubject(
@@ -579,6 +750,7 @@ class MovieBoxService {
           season: season,
           episode: episode,
           isHindiDubConfirmed: true,
+          expectedRuntimeMinutes: expectedRuntimeMinutes,
         );
         if (knownMatch != null) {
           _streamCache[cacheKey] = knownMatch.streamUrl;
@@ -599,6 +771,7 @@ class MovieBoxService {
         episode: episode,
         preferHindi: true,
         requireConfirmedHindi: true,
+        expectedRuntimeMinutes: expectedRuntimeMinutes,
       );
       if (dynamicMatch != null) {
         _streamCache[cacheKey] = dynamicMatch.streamUrl;

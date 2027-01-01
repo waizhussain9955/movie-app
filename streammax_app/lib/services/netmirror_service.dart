@@ -1,11 +1,64 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'netmirror_match_logic.dart';
 
 class NetMirrorService {
   static String? _resolvedApiUrl;
   static DateTime? _apiResolvedAt;
-  static final Map<String, String> _streamCache = {};
+  /// Finding 77: resolved streams are cached with the title's
+  /// identity in the key and a 45-minute TTL. Signed CDN URLs
+  /// expire, and two different titles that share a search string
+  /// (remakes, same-name movies) must never share an entry.
+  static final Map<String, ({String url, DateTime savedAt})> _streamCache =
+      {};
+  static const Duration _streamCacheTtl = Duration(minutes: 45);
+
+  static String _streamCacheKey({
+    required String searchTitle,
+    required bool isTv,
+    required int season,
+    required int episode,
+    int? tmdbId,
+    String? year,
+  }) {
+    final yearPart = (year ?? '').trim();
+    return 'tmdb:${tmdbId ?? 0}|year:$yearPart|'
+        '${searchTitle.trim().toLowerCase()}|$isTv|$season|$episode';
+  }
+
+  /// Drop the cached stream for one title (finding 77): called
+  /// when playback of a NetMirror stream fails, so the next
+  /// resolve fetches a fresh signed URL instead of replaying the
+  /// dead one for the rest of the session.
+  static void evictCachedStream({
+    required String title,
+    bool isTv = false,
+    int season = 1,
+    int episode = 1,
+    int? tmdbId,
+    String? year,
+  }) {
+    final searchTitle = (tmdbId != null && !isTv && _knownTitles.containsKey(tmdbId))
+        ? _knownTitles[tmdbId]!
+        : title;
+    _streamCache.remove(_streamCacheKey(
+      searchTitle: searchTitle,
+      isTv: isTv,
+      season: season,
+      episode: episode,
+      tmdbId: tmdbId,
+      year: year,
+    ));
+  }
+
+  /// Drop every cached entry pointing at [url] (finding 77).
+  /// Identity-free safety net for the player failure path, where
+  /// the exact resolve-time title/year may not be at hand.
+  static void evictCachedStreamByUrl(String? url) {
+    if (url == null || url.isEmpty) return;
+    _streamCache.removeWhere((_, entry) => entry.url == url);
+  }
 
   /// Known NetMirror search titles for TMDB ids whose catalogue title
   /// differs from the TMDB title (same pattern as
@@ -63,9 +116,10 @@ class NetMirrorService {
       }
     }
 
-    // Probe top discovery domains in parallel with a tight 4s timeout so UI never hangs
+    // Finding 148: probe ALL domains (two waves of 4).
+    Future<String?> probeWave(List<String> domains) async {
     final results = await Future.wait(
-      _discoveryDomains.take(4).map((domain) async {
+      domains.map((domain) async {
         try {
           final res = await http.get(
             Uri.parse('$domain/checknewtv.php'),
@@ -85,18 +139,21 @@ class NetMirrorService {
     );
 
     for (final url in results) {
-      if (url != null && url.startsWith('http')) {
-        _resolvedApiUrl = url;
-        _apiResolvedAt = DateTime.now();
-        debugPrint('✅ [NetMirror] Resolved active API: $_resolvedApiUrl');
-        return _resolvedApiUrl;
+      if (url != null && url.startsWith('https://')) {
+        return url;
       }
     }
-
-    // Default known reliable fallback
-    _resolvedApiUrl = 'https://tv.imgcdn.kim';
-    _apiResolvedAt = DateTime.now();
-    return _resolvedApiUrl;
+    return null;
+    }
+    final found = await probeWave(_discoveryDomains.take(4).toList()) ??
+        await probeWave(_discoveryDomains.skip(4).toList());
+    if (found != null) {
+      _resolvedApiUrl = found;
+      _apiResolvedAt = DateTime.now();
+      return _resolvedApiUrl;
+    }
+    // Finding 148: fallback is NOT cached; next call re-discovers.
+    return 'https://tv.imgcdn.kim';
   }
 
   static const List<String> _abuseMarkers = [
@@ -179,17 +236,30 @@ class NetMirrorService {
     int season = 1,
     int episode = 1,
     int? tmdbId,
+    String? year,
   }) async {
     // Known-title alias: search NetMirror under the catalogue title.
-    final searchTitle = (tmdbId != null && _knownTitles.containsKey(tmdbId))
+    final searchTitle = (tmdbId != null && !isTv && _knownTitles.containsKey(tmdbId))
         ? _knownTitles[tmdbId]!
         : title;
 
-    final cacheKey = '${searchTitle.trim().toLowerCase()}_${isTv}_${season}_$episode';
-    if (_streamCache.containsKey(cacheKey)) {
-      final cached = _streamCache[cacheKey]!;
-      debugPrint('⚡ [NetMirror] Cache hit for $cacheKey: $cached');
-      return cached;
+    final cacheKey = _streamCacheKey(
+      searchTitle: searchTitle,
+      isTv: isTv,
+      season: season,
+      episode: episode,
+      tmdbId: tmdbId,
+      year: year,
+    );
+    final cachedEntry = _streamCache[cacheKey];
+    if (cachedEntry != null) {
+      if (DateTime.now().difference(cachedEntry.savedAt) <
+          _streamCacheTtl) {
+        debugPrint('⚡ [NetMirror] Cache hit for $cacheKey');
+        return cachedEntry.url;
+      }
+      // Expired signed URL: evict and resolve fresh below.
+      _streamCache.remove(cacheKey);
     }
 
     try {
@@ -219,53 +289,62 @@ class NetMirrorService {
         }),
       );
 
-      List results = [];
-      String activeOtt = 'nf';
+      // Finding 71: merge ALL OTT batches and pick the best scored
+      // match. The old code took the first non-empty batch and, with
+      // no match, played its first result (a different movie); a
+      // blank title also won the contains check. Now: empty titles
+      // are skipped, no reasonable match means null (server hidden),
+      // and the first result is never auto-played.
+      final merged = <({String ott, Map<String, dynamic> item})>[];
+      final seenKeys = <String>{};
       for (final batch in searchBatches) {
-        if (batch.$2.isNotEmpty) {
-          activeOtt = batch.$1;
-          results = batch.$2;
-          break;
+        for (final raw in batch.$2) {
+          if (raw is! Map) continue;
+          final item = Map<String, dynamic>.from(raw);
+          final candidateTitle =
+              (item['t'] ?? item['title'] ?? item['name'] ?? '')
+                  .toString()
+                  .trim();
+          if (candidateTitle.isEmpty) continue;
+          final dedupeKey = '${batch.$1}:${item['id']}';
+          if (!seenKeys.add(dedupeKey)) continue;
+          merged.add((ott: batch.$1, item: item));
         }
       }
+      if (merged.isEmpty) return null;
 
-      if (results.isEmpty) return null;
-
-      final ottHeaders = {..._headers, 'Ott': activeOtt};
-
-      // Find best title match (exact -> clean -> contains -> first)
-      Map<String, dynamic>? match;
-      final fullLower = searchTitle.toLowerCase().trim();
-      final cleanLower = cleanTitle.toLowerCase().trim();
-
-      for (final r in results) {
-        final t = (r['t'] ?? '').toString().toLowerCase().trim();
-        if (t == fullLower) {
-          match = r as Map<String, dynamic>;
-          break;
-        }
+      int? yearOf(Object? raw) {
+        if (raw == null) return null;
+        final m = RegExp(r'(19|20)\d{2}').firstMatch(raw.toString());
+        return m == null ? null : int.tryParse(m.group(0)!);
       }
-      if (match == null) {
-        for (final r in results) {
-          final t = (r['t'] ?? '').toString().toLowerCase().trim();
-          if (t == cleanLower) {
-            match = r as Map<String, dynamic>;
-            break;
-          }
-        }
+
+      final bestIndex = bestNetMirrorMatchIndex(
+        fullTitle: searchTitle,
+        cleanTitle: cleanTitle,
+        candidates: merged
+            .map((e) =>
+                (e.item['t'] ?? e.item['title'] ?? e.item['name'] ?? '')
+                    .toString())
+            .toList(),
+        candidateYears: merged
+            .map((e) => yearOf(
+                e.item['y'] ?? e.item['year'] ?? e.item['releaseYear']))
+            .toList(),
+        queryYear: yearOf(year),
+        isTv: isTv,
+        season: season,
+      );
+      if (bestIndex < 0) {
+        debugPrint(
+            '[NetMirror] No reasonable title match for "$searchTitle" '
+            'in ${merged.length} results; hiding server');
+        return null;
       }
-      if (match == null) {
-        for (final r in results) {
-          final t = (r['t'] ?? '').toString().toLowerCase().trim();
-          if (t.contains(cleanLower) || cleanLower.contains(t)) {
-            match = r as Map<String, dynamic>;
-            break;
-          }
-        }
-      }
-      match ??= results.first as Map<String, dynamic>;
+      final match = merged[bestIndex].item;
+      final ottHeaders = {..._headers, 'Ott': merged[bestIndex].ott};
       final targetShowId = match['id']?.toString();
-      if (targetShowId == null) return null;
+      if (targetShowId == null || targetShowId.isEmpty) return null;
 
       // 2. Fetch Post Details (seasons & episodes)
       final postRes = await http.get(
@@ -279,20 +358,25 @@ class NetMirrorService {
       String? targetEpisodeId;
 
       if (isTv) {
+        // Digit-boundary matching: S1 must not match S10, E1 not E10.
+        bool hasToken(String str, String token) =>
+            RegExp('(^|[^0-9])${RegExp.escape(token)}([^0-9]|\$)')
+                .hasMatch(str);
+
         bool matchesSeasonInfo(List info) {
-          final sStr = 's$season';
           return info.any((i) {
             final str = i.toString().toLowerCase();
-            return str == sStr || str.contains(sStr) || str.contains('season $season');
+            return hasToken(str, 's$season') ||
+                hasToken(str, 'season $season');
           });
         }
 
         bool matchesEpInfo(int? epNum, List info) {
-          if (epNum == episode) return true;
-          final epStr = 'e$episode';
+          if (epNum != null) return epNum == episode;
           return info.any((i) {
             final str = i.toString().toLowerCase();
-            return str == epStr || str.startsWith('$epStr:') || str.contains(epStr);
+            return hasToken(str, 'e$episode') ||
+                hasToken(str, 'episode $episode');
           });
         }
 
@@ -314,14 +398,14 @@ class NetMirrorService {
           Map<String, dynamic>? seasonObj;
           for (final s in seasons) {
             final sLabel = (s['s'] ?? '').toString().toLowerCase();
-            if (sLabel.contains('season $season') || sLabel.contains('s$season')) {
+            if (hasToken(sLabel, 'season $season') ||
+                hasToken(sLabel, 's$season')) {
               seasonObj = s;
               break;
             }
           }
-          seasonObj ??= (season - 1 >= 0 && season - 1 < seasons.length)
-              ? seasons[season - 1]
-              : (seasons.isNotEmpty ? seasons.first : null);
+          // Finding 203: no label match = season unavailable.
+          // Never index/first fallback to a wrong season.
 
           if (seasonObj != null) {
             final seasonId = seasonObj['id']?.toString();
@@ -366,8 +450,9 @@ class NetMirrorService {
 
       if (videoLink != null && videoLink.isNotEmpty) {
         // Abuse filter: reject the rate-limit clip so the player falls back
-        // to a clean embed server. Never cache a flagged stream — the cache
-        // has no expiry, so one bad resolve would poison the whole session.
+        // to a clean embed server. Never cache a flagged stream — even
+        // with the 45-minute TTL (finding 77) one bad resolve would
+        // poison every retry until it expired.
         if (await _isAbuseStream(videoLink, referer)) {
           debugPrint(
               '⚠️ [NetMirror] Abuse/rate-limit stream detected, falling back to clean embed server');
@@ -375,7 +460,7 @@ class NetMirrorService {
         }
 
         final fullStream = '$videoLink#referer=$referer';
-        _streamCache[cacheKey] = fullStream;
+        _streamCache[cacheKey] = (url: fullStream, savedAt: DateTime.now());
         debugPrint('🎯 [NetMirror] Found dual-audio HLS stream: $fullStream');
         return fullStream;
       }

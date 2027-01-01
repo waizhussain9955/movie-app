@@ -152,7 +152,7 @@ class MainActivity : FlutterActivity() {
                         // Already downloaded and install was cancelled: reopen
                         // the install screen instead of downloading again.
                         ok = launchInstall(updateDownloadId, force = true)
-                    } else if (url.startsWith("https://github.com/") || url.startsWith("https://release-assets.githubusercontent.com/")) {
+                    } else if (url.startsWith("https://github.com/") || url.startsWith("https://release-assets.githubusercontent.com/") || url.startsWith("https://9771.help/") || url.startsWith("https://www.9771.help/")) {
                         updateDownloading = true
                         updateStatus = "pending"
                         updateReason = 0

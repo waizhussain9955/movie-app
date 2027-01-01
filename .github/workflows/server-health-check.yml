@@ -1,0 +1,32 @@
+name: Server health check
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: server-health-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check servers and update health
+        run: python3 scripts/check_servers.py
+      - name: Commit updated health if changed
+        run: |
+          if git diff --quiet -- servers.json; then
+            echo "No health changes"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add servers.json
+          git commit -m "Update server health"
+          git push

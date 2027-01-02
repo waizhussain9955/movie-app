@@ -1,7 +1,7 @@
 {
   "version_code": 9,
   "version_name": "1.0.8",
-  "apk_url": "https://github.com/waizhussain9955/movie-app/releases/latest/download/StreamMax.apk",
+  "apk_url": "https://github.com/waizhussain9955/streammax-releases/releases/download/v1.0.8/StreamMax.apk",
   "title": "StreamMax Update v1.0.8 🚀",
   "changelog": [
     "Faster playback with smart server selection and auto-switch",
@@ -10,5 +10,5 @@
     "Backend-controlled servers and ads, stability fixes"
   ],
   "force_update": false,
-  "file_size_mb": 56.1
+  "file_size_mb": 60.0
 }

@@ -457,3 +457,49 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{
 .info-section{max-width:920px;margin:34px auto;padding:0 22px 10px}.info-section h2{font-family:Sora,sans-serif;font-size:clamp(22px,3vw,32px);margin-bottom:16px}.info-section details{border:1px solid var(--line);border-radius:14px;padding:15px 18px;margin-bottom:10px;background:#0b0b0f}.info-section summary{cursor:pointer;font-weight:800}.info-section p{color:var(--muted);line-height:1.65;margin-top:9px}.info-section a{color:#ff2b3a}
 @media (max-width:420px){.topbar{gap:8px;padding:0 10px}.brand-logo{height:24px}.main{padding:0 10px 92px}.hero{margin:0 -10px;min-height:420px}.hero-content{padding:24px 16px 52px}.hero-title{font-size:clamp(26px,9vw,36px)}.hero-title.long{font-size:clamp(23px,8vw,32px)}.hero-overview{-webkit-line-clamp:2}.grid{gap:10px}.details-hero{margin:0 -10px}.server-btn{padding:10px 12px;font-size:13px}.bottom-link{font-size:10px}}
 html,body{overflow-x:hidden}img,iframe,video{max-width:100%}
+
+/* Responsive fix 2027-01-02 (Abdul 320px/259px screenshots):
+   wordmark + search pill overlapped, card meta ran under play button,
+   bottom-nav items overflowed at very small widths. */
+@media (max-width:430px){
+  .topbar{gap:8px;padding:0 10px}
+  .brand{min-width:0;flex:0 1 auto}
+  .brand-logo{height:24px;max-width:104px;object-fit:contain;object-position:left center}
+  .topbar-right{flex:0 0 auto;margin-left:auto}
+  .searchbox{width:38px;height:38px;padding:0;justify-content:center;flex:none;border-radius:50%}
+  .searchbox svg{width:17px;height:17px}
+  .searchbox input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  .searchbox:focus-within{position:absolute;left:10px;right:10px;width:auto;height:40px;padding:0 14px;justify-content:flex-start;border-radius:999px;background:#14161d;z-index:5}
+  .searchbox:focus-within input{position:static;width:auto;height:auto;opacity:1;pointer-events:auto;font-size:16px}
+  .main{padding:0 10px 92px}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .grid .card,.card{aspect-ratio:16/11.6;border-radius:11px}
+  .card-info{left:8px;right:8px;bottom:7px}
+  .card-title{font-size:12.5px;line-height:1.22;overflow-wrap:normal;word-break:normal}
+  .card-meta{gap:5px;margin-top:4px;font-size:11px;white-space:nowrap;padding-right:31px}
+  .card-play{right:6px;bottom:6px;width:26px;height:26px}
+  .card-play svg{width:11px;height:11px}
+  .row-scroll{grid-auto-columns:min(72%,240px);gap:10px}
+  .grid-head{padding:22px 0 14px}
+  .grid-head h2{font-size:24px}
+  .grid-head p{font-size:13.5px}
+  .bottom-nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;padding:7px 4px calc(7px + env(safe-area-inset-bottom))}
+  .bottom-link{min-width:0;padding:5px 1px;gap:2px;font-size:10px;line-height:1.15;color:var(--muted)}
+  .bottom-link svg{width:19px;height:19px;fill:currentColor}
+  .bottom-link.active{color:#ff2b3a;background:rgba(240,0,18,.10)}
+}
+@media (max-width:300px){
+  .brand-logo{max-width:88px;height:21px}
+  .searchbox{width:34px;height:34px}
+  .main{padding-left:8px;padding-right:8px}
+  .hero,.details-hero{margin-left:-8px;margin-right:-8px}
+  .grid{gap:7px}
+  .card-title{font-size:11.5px}
+  .card-meta{font-size:10.5px;padding-right:28px}
+  .card-play{width:23px;height:23px;right:5px;bottom:5px}
+  .bottom-link{font-size:9px}
+  .bottom-link svg{width:17px;height:17px}
+  .row-title{font-size:16px}
+  .hero-content{padding:22px 14px 50px}
+  .btn-watch,.btn-list{padding:11px 16px;font-size:13px}
+}

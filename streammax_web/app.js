@@ -348,6 +348,8 @@ async function loadServerConfig() {
     }
   } catch (e) { /* defaults stay */ }
   const urls = [];
+  // Website: Origin gate on Worker (9771.help only). No token in
+  // browser code — anything shipped to a browser is public.
   if (serverConfig.workersUrl) urls.push(serverConfig.workersUrl + "/config");
   urls.push(...SERVER_CONFIG_URLS);
   if (serverConfig.mirrorConfigUrl) urls.push(serverConfig.mirrorConfigUrl);

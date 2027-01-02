@@ -297,7 +297,7 @@ extension AdsServiceFormats on AdsService {
     if (!_ads.rewardedInterstitialOn) return;
     // Schedule on: automatic full-screen ads only at due times.
     if (_ads.scheduleEnabled && !_scheduleDue) return;
-    if (playerVisible) return;
+    if (AdsService.playerVisible) return;
     final now = DateTime.now();
     if (!scheduled &&
         _lastShownRI != null &&
@@ -388,7 +388,7 @@ extension AdsServiceFormats on AdsService {
     if (!_ads.appOpenOn) return;
     // Schedule on: no launch ad before the first due time.
     if (_ads.scheduleEnabled && !_scheduleDue) return;
-    if (playerVisible) return;
+    if (AdsService.playerVisible) return;
     // Sweep1: app-open is a launch ad. Retries/load callbacks
     // landing minutes later must not pop it over the player
     // or a movie the user already opened.

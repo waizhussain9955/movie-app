@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -68,6 +71,31 @@ class ServerConfigService {
   /// switch in the same session instead of only on next launch.
   static final ValueNotifier<int> configRevision = ValueNotifier<int>(0);
   static String? _currentBodyHash;
+  static String? _token;
+  static DateTime? _tokenExpiry;
+
+  /// Short-lived backend token (secret stays on Worker). Fail-soft:
+  /// no token = package-header mode, app never breaks.
+  static Future<String?> _backendToken(String workers) async {
+    if (_token != null && _tokenExpiry != null && DateTime.now().isBefore(_tokenExpiry!)) return _token;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      var install = prefs.getString('sm_install_id');
+      if (install == null) {
+        final r = Random.secure();
+        install = List.generate(16, (_) => r.nextInt(16).toRadixString(16)).join();
+        await prefs.setString('sm_install_id', install);
+      }
+      final res = await http.post(Uri.parse('$workers/token'),
+          headers: const {'X-StreamMax-Package': 'com.waiz.streammax', 'Content-Type': 'application/json'},
+          body: jsonEncode({'install': install})).timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return null;
+      final d = jsonDecode(res.body) as Map;
+      _token = d['token'] as String?;
+      _tokenExpiry = DateTime.now().add(Duration(seconds: ((d['expiresIn'] as num?)?.toInt() ?? 3600) - 60));
+      return _token;
+    } catch (_) { return null; }
+  }
 
   static void _setCurrent(ServerConfig config, String body) {
     final hash = _hash(body);
@@ -342,6 +370,8 @@ class ServerConfigService {
       final workers = _current.backend.workersUrl;
       if (workers.isNotEmpty && url.startsWith(workers)) {
         headers['X-StreamMax-Package'] = 'com.waiz.streammax';
+        final token = await _backendToken(workers);
+        if (token != null) headers['Authorization'] = 'Bearer $token';
       }
       // Conditional request: only reuse an ETag for the exact URL
       // it came from (GitHub raw and the mirror have different

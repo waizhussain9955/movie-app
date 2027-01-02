@@ -31,7 +31,24 @@ class MainActivity : FlutterActivity() {
     private var installLaunchedAt = 0L
 
     private fun updateFile(): File =
-        File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "StreamMaxTV.apk")
+        File(
+            getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir,
+            "StreamMaxTV.apk"
+        )
+
+    private fun tapAt(x: Float, y: Float) {
+        val decor = window.decorView
+        val t = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(t, t + 80, MotionEvent.ACTION_UP, x, y, 0)
+        try {
+            decor.dispatchTouchEvent(down)
+            decor.dispatchTouchEvent(up)
+        } finally {
+            down.recycle()
+            up.recycle()
+        }
+    }
 
     // Opens the system install screen for the downloaded APK. Automatic
     // callers (download receiver + progress poll) are de-duplicated for the
@@ -60,6 +77,14 @@ class MainActivity : FlutterActivity() {
 
     // Real DownloadManager progress for the in-app update dialog.
     private fun queryUpdate(): Map<String, Any> {
+        return try {
+            queryUpdateInner()
+        } catch (e: Exception) {
+            mapOf("status" to updateStatus, "downloaded" to 0L, "total" to -1L, "reason" to updateReason)
+        }
+    }
+
+    private fun queryUpdateInner(): Map<String, Any> {
         var id = updateDownloadId
         if (id <= 0) id = getSharedPreferences("tv_update", Context.MODE_PRIVATE).getLong("download_id", -1)
         if (id <= 0) return mapOf("status" to "idle", "downloaded" to 0L, "total" to -1L, "reason" to 0)
@@ -145,6 +170,12 @@ class MainActivity : FlutterActivity() {
                 var ok = false
                 try {
                     if (updateDownloading) {
+                        // A stale flag must not block a new download
+                        // forever if DownloadManager lost the old one.
+                        val st = queryUpdate()["status"] as? String
+                        if (st == "idle" || st == "failed") updateDownloading = false
+                    }
+                    if (updateDownloading) {
                         // A download is already running (e.g. app was reopened
                         // mid-download): the dialog polls its real progress.
                         ok = true
@@ -171,8 +202,11 @@ class MainActivity : FlutterActivity() {
                                 if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return
                                 try { unregisterReceiver(this) } catch (e: Exception) {}
                                 val q = dm.query(DownloadManager.Query().setFilterById(id))
-                                val success = q != null && q.moveToFirst() && q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
-                                if (q != null && q.moveToFirst()) updateReason = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                                var success = false
+                                if (q != null && q.moveToFirst()) {
+                                    success = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
+                                    updateReason = q.getInt(q.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                                }
                                 q?.close()
                                 updateDownloading = false
                                 updateStatus = if (success) "successful" else "failed"
@@ -201,7 +235,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (playerActive && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+        if (playerActive && event.action == KeyEvent.ACTION_DOWN) {
+            val repeatable = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+                event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+            if (event.repeatCount > 0 && !repeatable) {
+                return super.dispatchKeyEvent(event)
+            }
             if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_0) {
                 menuMode = !menuMode
                 channel?.invokeMethod("menuPos", listOf(menuX, menuY, if (menuMode) 1.0f else 0.0f))
@@ -215,9 +256,7 @@ class MainActivity : FlutterActivity() {
                     KeyEvent.KEYCODE_DPAD_DOWN -> menuY = (menuY + 0.05f).coerceIn(0.05f, 0.97f)
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                         val decor = window.decorView
-                        val t = SystemClock.uptimeMillis()
-                        decor.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, decor.width * menuX, decor.height * menuY, 0))
-                        decor.dispatchTouchEvent(MotionEvent.obtain(t, t + 80, MotionEvent.ACTION_UP, decor.width * menuX, decor.height * menuY, 0))
+                        tapAt(decor.width * menuX, decor.height * menuY)
                     }
                     KeyEvent.KEYCODE_BACK -> menuMode = false
                     else -> return super.dispatchKeyEvent(event)
@@ -246,11 +285,7 @@ class MainActivity : FlutterActivity() {
                 val fx = when (cmd) { "caption" -> 0.56f; "language" -> 0.47f; else -> 0.78f }
                 menuX = fx; menuY = 0.92f; menuMode = true
                 channel?.invokeMethod("menuPos", listOf(menuX, menuY, 1.0f))
-                val x = decor.width * fx
-                val y = decor.height * 0.92f
-                val t = SystemClock.uptimeMillis()
-                decor.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0))
-                decor.dispatchTouchEvent(MotionEvent.obtain(t, t + 80, MotionEvent.ACTION_UP, x, y, 0))
+                tapAt(decor.width * fx, decor.height * 0.92f)
                 return true
             }
             if (cmd != null && cmd != "toggle") {
@@ -259,11 +294,7 @@ class MainActivity : FlutterActivity() {
             }
             if (cmd != null) {
                 val decor = window.decorView
-                val x = decor.width / 2f
-                val y = decor.height / 2f
-                val t = SystemClock.uptimeMillis()
-                decor.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0))
-                decor.dispatchTouchEvent(MotionEvent.obtain(t, t + 80, MotionEvent.ACTION_UP, x, y, 0))
+                tapAt(decor.width / 2f, decor.height / 2f)
                 return true
             }
         }

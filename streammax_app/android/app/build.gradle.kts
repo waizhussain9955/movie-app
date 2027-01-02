@@ -64,6 +64,9 @@ android {
 
     buildTypes {
         release {
+            // Obfuscation: shrink+minify release code.
+            isMinifyEnabled = true
+            isShrinkResources = true
             val hasReleaseKey = signingConfigs.getByName("release").storeFile?.exists() == true
             if (hasReleaseKey) {
                 signingConfig = signingConfigs.getByName("release")

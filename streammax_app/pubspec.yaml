@@ -41,6 +41,7 @@ dependencies:
   firebase_core: ^5.1.0
   firebase_messaging: ^17.0.1
   firebase_analytics: ^13.0.1
+  cloud_firestore: ^7.1.0
   google_mobile_ads: ^6.0.0
 
 dev_dependencies:

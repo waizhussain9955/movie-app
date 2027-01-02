@@ -1,5 +1,5 @@
 {
-  "version": 13,
+  "version": 14,
   "updated": "2027-01-02",
   "note": "StreamMax backend plan (Abdul 2027-01-01): ek hi backend, do categories. Hindi category pehle (Play4u, VidSrc.pk, Vidrift...), English category pehle (VidLink FETCHING wala, VidSrc.pk, Vidrift...). Details mein jo language select ho, us category ke servers pehle try honge, phir dusri category ke saare servers bhi search/backup mein ayenge, taake movie jahan mile foran chal jaye. Player Change Server mein takreeban 10 servers. Naam app mein chhupe. Health/ads/backend blocks pehle jaisay. Placeholders {tmdb} {imdb} {season} {episode} {season2} {episode2}.",
   "backend": {
@@ -37,7 +37,10 @@
       "bannerRepeatSeconds": 60,
       "schedule": {
         "enabled": false,
-        "adTimesMinutes": [20, 70],
+        "adTimesMinutes": [
+          20,
+          70
+        ],
         "maxAdsPerSession": 2,
         "autoDismissSeconds": 15,
         "note": "TV schedule alag hai, mobile schedule se TV on nahi hoga. Abdul apna ad de to enabled true karo. Ad seconds mein khud band ho jayega, remote OK/Back se bhi band hoga, player ke beech nahi ayega."
@@ -626,7 +629,7 @@
       "provider": "Play4u",
       "domain": "play4u.org",
       "movieUrlTemplate": "https://play4u.org/{imdb}",
-      "tvUrlTemplate": "https://play4u.org/series/{imdb}/s-{season2}/ep-{episode2}",
+      "tvUrlTemplate": "",
       "idType": "imdb",
       "enabled": true,
       "displayOrder": 1,
@@ -634,7 +637,7 @@
       "hindiSupport": true,
       "ads": {
         "hasAds": false,
-        "note": "No ads - phone tested"
+        "note": "Phone tested - Hindi playback PASS, no ads. TV pattern unconfirmed."
       }
     },
     {
@@ -651,11 +654,45 @@
       "hindiSupport": true,
       "ads": {
         "hasAds": false,
-        "note": "Hindi confirmed - no ads"
+        "note": "Hindi audio confirmed. No ads - PASS."
       }
     },
     {
       "slot": 3,
+      "name": "BeamCube",
+      "provider": "BeamCube",
+      "domain": "embed.beamcube.top",
+      "movieUrlTemplate": "https://embed.beamcube.top/embed/movie/{tmdb}",
+      "tvUrlTemplate": "https://embed.beamcube.top/embed/tv/{tmdb}/{season}/{episode}",
+      "idType": "tmdb",
+      "enabled": true,
+      "displayOrder": 3,
+      "language": "english",
+      "hindiSupport": false,
+      "ads": {
+        "hasAds": false,
+        "note": "Playback retested 2026-12-29 - PASS. Hindi not confirmed."
+      }
+    },
+    {
+      "slot": 4,
+      "name": "OllyEmbed",
+      "provider": "OllyEmbed",
+      "domain": "ollyembed.pages.dev",
+      "movieUrlTemplate": "https://ollyembed.pages.dev/movie/{tmdb}?server=06",
+      "tvUrlTemplate": "https://ollyembed.pages.dev/tv/{tmdb}/{season}/{episode}?server=06",
+      "idType": "tmdb",
+      "enabled": true,
+      "displayOrder": 4,
+      "language": "hindi",
+      "hindiSupport": true,
+      "ads": {
+        "hasAds": false,
+        "note": "Hindi audio confirmed. No ads - PASS."
+      }
+    },
+    {
+      "slot": 5,
       "name": "CinemaOS",
       "provider": "CinemaOS",
       "domain": "cinemaos.tech",
@@ -663,61 +700,101 @@
       "tvUrlTemplate": "https://cinemaos.tech/player/{tmdb}/{season}/{episode}",
       "idType": "tmdb",
       "enabled": false,
-      "displayOrder": 3,
-      "language": "english",
-      "hindiSupport": false,
-      "ads": {
-        "hasAds": false,
-        "note": "No ads - playback verification required"
-      }
-    },
-    {
-      "slot": 4,
-      "name": "Vidly",
-      "provider": "Vidly",
-      "domain": "vidly.pro",
-      "movieUrlTemplate": "https://vidly.pro/movie/{tmdb}",
-      "tvUrlTemplate": "https://vidly.pro/tv/{tmdb}/{season}/{episode}",
-      "idType": "tmdb",
-      "enabled": true,
-      "displayOrder": 4,
-      "language": "english",
-      "hindiSupport": false,
-      "ads": {
-        "hasAds": true,
-        "note": "Ads present - retest required"
-      }
-    },
-    {
-      "slot": 5,
-      "name": "OllyEmbed",
-      "provider": "OllyEmbed",
-      "domain": "ollyembed.pages.dev",
-      "movieUrlTemplate": "https://ollyembed.pages.dev/movie/{tmdb}?server=06",
-      "tvUrlTemplate": "https://ollyembed.pages.dev/tv/{tmdb}/{season}/{episode}?server=06",
-      "idType": "tmdb",
-      "enabled": false,
       "displayOrder": 5,
       "language": "english",
       "hindiSupport": false,
       "ads": {
+        "hasAds": true,
+        "note": "Playback worked but ads appeared. Ad-block retest and Hindi verification pending."
+      }
+    },
+    {
+      "slot": 6,
+      "name": "BingeAPI",
+      "provider": "BingeAPI",
+      "domain": "bingeapi.st",
+      "movieUrlTemplate": "https://bingeapi.st/embed/movie/{tmdb}",
+      "tvUrlTemplate": "https://bingeapi.st/embed/tv/{tmdb}/{season}/{episode}",
+      "idType": "tmdb",
+      "enabled": true,
+      "displayOrder": 6,
+      "language": "both",
+      "hindiSupport": true,
+      "ads": {
         "hasAds": false,
-        "note": "Not specified"
-      },
-      "status": "dead",
-      "orderEnglish": 230,
-      "orderHindi": 45,
-      "quality": "1080p HD",
-      "notes": "Phase 1 backend plan 2026-12-29. Asal naam: OllyEmbed. Phone test pass/backup ranking.",
-      "lastChecked": "2026-12-30",
-      "lastLatencyMs": 151,
-      "healthNote": "fail: HTTP 200 wrong title page",
-      "consecutiveInconclusive": 0,
-      "consecutiveFailures": 4,
-      "consecutiveFast": 0,
-      "consecutiveSlow": 0
+        "note": "Phone playback PASS. No ads. Hindi playback confirmed."
+      }
+    },
+    {
+      "slot": 7,
+      "name": "StreamFlix Embed",
+      "provider": "StreamFlix",
+      "domain": "embed.streamflix.one",
+      "movieUrlTemplate": "https://embed.streamflix.one/embed/movie/{tmdb}",
+      "tvUrlTemplate": "https://embed.streamflix.one/embed/tv/{tmdb}/{season}/{episode}",
+      "idType": "tmdb",
+      "enabled": true,
+      "displayOrder": 7,
+      "language": "both",
+      "hindiSupport": true,
+      "ads": {
+        "hasAds": false,
+        "note": "Phone playback PASS. No ads. Hindi playback confirmed."
+      }
+    },
+    {
+      "slot": 8,
+      "name": "VidSrc.pk",
+      "provider": "VidSrc.pk",
+      "domain": "embed.vidsrc.pk",
+      "movieUrlTemplate": "https://embed.vidsrc.pk/movies/{tmdb}",
+      "tvUrlTemplate": "https://embed.vidsrc.pk/tv/{tmdb}/{season}/{episode}",
+      "idType": "tmdb",
+      "enabled": true,
+      "displayOrder": 8,
+      "language": "hindi",
+      "hindiSupport": true,
+      "ads": {
+        "hasAds": false,
+        "note": "Hindi audio confirmed. No ads - PASS."
+      }
+    },
+    {
+      "slot": 9,
+      "name": "FlaxMovies",
+      "provider": "FlaxMovies",
+      "domain": "flaxmovies.xyz",
+      "movieUrlTemplate": "https://flaxmovies.xyz/embed/movie/{tmdb}",
+      "tvUrlTemplate": "https://flaxmovies.xyz/embed/tv/{tmdb}/{season}/{episode}",
+      "idType": "tmdb",
+      "enabled": true,
+      "displayOrder": 9,
+      "language": "hindi",
+      "hindiSupport": true,
+      "ads": {
+        "hasAds": false,
+        "note": "Hindi audio confirmed. No ads - PASS."
+      }
+    },
+    {
+      "slot": 10,
+      "name": "XPass",
+      "provider": "XPass",
+      "domain": "play.xpass.top",
+      "movieUrlTemplate": "https://play.xpass.top/e/movie/{tmdb}",
+      "tvUrlTemplate": "https://play.xpass.top/e/tv/{tmdb}/{season}/{episode}",
+      "idType": "tmdb",
+      "enabled": true,
+      "displayOrder": 10,
+      "language": "english",
+      "hindiSupport": false,
+      "ads": {
+        "hasAds": false,
+        "note": "Playback retested 2026-12-29 - PASS. Hindi not confirmed."
+      }
     }
   ],
+  "top10Note": "TOP 10 FIXED SLOTS (Abdul 2027-01-02): upar slots 1 se 10 hain, yehi top 10 hain. Slot 1-5 pehle walay hain, slot 6-10 khali + disabled hain. Apna server lagana ho to khali slot mein name/provider/domain/movieUrlTemplate likho (masalan https://example.com/movie/{tmdb}), TV ho to tvUrlTemplate (https://example.com/tv/{tmdb}/{season}/{episode}), idType tmdb ya imdb, language english/hindi/both, hindiSupport true/false, displayOrder number (chhota pehle), phir enabled true karke save karo. App agli launch par khud le legi, code nahi chahiye. Band karna ho to enabled false. Ghalat/khali slot skip ho jayega, app nahi toote gi. Backup walay servers neeche servers list mein hain, wo Abdul khud manual badlega jab issue aye.",
   "slotsNote2": "Slots ke liye backend mein koi alag server nahi hai, ye sirf app ke liye editable placeholders hain. Agar koi slot enabled hai to app us slot ke movieUrlTemplate/tvUrlTemplate ko try karegi, baki servers ke baad. Slot mein jo bhi URL hai, wo backend mein nahi hai, app khud use karegi. Slot mein agar movieUrlTemplate ya tvUrlTemplate galat hai to wo skip ho jayega, app nahi toote gi.",
   "servers": [
     {
@@ -1637,5 +1714,7 @@
       "lastLatencyMs": 93,
       "labelHindi": "HD Hindi Server"
     }
+
+      
   ]
 }

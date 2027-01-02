@@ -38,7 +38,11 @@ android {
         }
     }
     buildTypes {
-        release { signingConfig = if (keystorePropertiesFile.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug") }
+        release {
+            // Obfuscation: shrink+minify release code.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = if (keystorePropertiesFile.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug") }
     }
 }
 flutter { source = "../.." }

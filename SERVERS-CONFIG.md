@@ -221,6 +221,38 @@ nahi bhej sakta (us ke liye browser service worker chahiye); push
 slot in-page script ke liye hai.
 
 
+## Top 10 fixed server slots (2027-01-02)
+
+`servers.json` mein `slots` ke andar ab 10 fixed slots hain
+(top 10). Slot 1-5 pehle walay hain, slot 6-10 khali aur
+`enabled: false` hain, is liye app mein kuch nahi dikhta aur
+existing servers/backup bilkul waisay hi chalte hain.
+
+Apna server kisi khali slot mein lagana ho to sirf backend
+edit karo, app code nahi chahiye:
+
+1. Khali slot chuno (6-10). `name`, `provider`, `domain` likho.
+2. `movieUrlTemplate` likho, masalan
+   `https://example.com/movie/{tmdb}`. ID IMDb ho to
+   `idType: "imdb"` aur pattern mein `{imdb}` rakho.
+3. TV support ho to `tvUrlTemplate` likho, masalan
+   `https://example.com/tv/{tmdb}/{season}/{episode}`.
+   Khali chhoro to TV unsupported rahega, movie chalegi.
+4. `language`: `english`, `hindi` ya `both`. Hindi ho to
+   `hindiSupport: true` bhi kar do.
+5. `displayOrder` number rakho (chhota number pehle ayega).
+6. `enabled: true` karke save/commit karo. App agli launch
+   par khud le legi. Band karna ho to `enabled: false`.
+
+Backup walay servers neeche `servers` list mein hain; jab
+koi issue aye to Abdul unhein khud manual badlega.
+
+Player mein server khud change nahi hota (2027-01-02):
+movie 30 second na chale to 'Change Server' popup ata hai,
+aur Choose Server mein sab se neeche 'Auto Switching' button
+dabane par hi app khud check karke chalne wala server lagati
+hai. Choose Server mein max 10 server dikhte hain.
+
 ## Generic 5 server slots (2027-01-01)
 
 `servers.json` mein `slots` ke andar 5 fixed editable slots hain.

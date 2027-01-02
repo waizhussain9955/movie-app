@@ -239,6 +239,19 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                     result.success(isWifi)
                 }
+                "getDeviceModel" -> {
+                    // My Profile naam ke sath Firebase mein mobile
+                    // model jata hai, masalan "TECNO CK6n".
+                    val maker = Build.MANUFACTURER?.trim().orEmpty()
+                    val model = Build.MODEL?.trim().orEmpty()
+                    result.success(
+                        if (model.startsWith(maker, ignoreCase = true) || maker.isEmpty()) {
+                            model
+                        } else {
+                            "$maker $model"
+                        }
+                    )
+                }
                 "openCastSettings" -> {
                     try {
                         val intent = Intent(android.provider.Settings.ACTION_CAST_SETTINGS).apply {

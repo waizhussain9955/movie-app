@@ -33,6 +33,19 @@ const DEFAULT_MIRROR_URL =
 const CONFIG_CACHE_SECONDS = 300; // edge cache: 5 min
 const MAX_REPORTS_PER_BATCH = 50;
 const EVENTS = new Set(['success', 'fail', 'ads', 'slow']);
+// Token system (2027-01-02): short-lived HMAC token, secret only in
+// Cloudflare env TOKEN_SECRET (never in code/repo/app). Apps POST
+// /token with package header + random install id, get 1h token,
+// send Authorization: Bearer on /config and /report. Enforcement
+// only when REQUIRE_TOKEN=1, so old apps keep working until Abdul
+// flips it after the token build is live. KV config: when KV key
+// 'config' exists it wins; CONFIG_SOURCE=kv disables GitHub fetch
+// entirely (private-repo mode), app still gets config from Worker.
+const TOKEN_TTL_SECONDS = 3600;
+function b64url(buf){return btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+async function hmac(secret,msg){const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return b64url(await crypto.subtle.sign('HMAC',k,new TextEncoder().encode(msg)));}
+async function issueToken(env,pkg,install){const exp=Math.floor(Date.now()/1000)+TOKEN_TTL_SECONDS;const payload=b64url(new TextEncoder().encode(JSON.stringify({pkg,install,exp})));return {token:payload+'.'+await hmac(env.TOKEN_SECRET,payload),expiresIn:TOKEN_TTL_SECONDS};}
+async function validToken(request,env){if(!env.TOKEN_SECRET)return false;const a=request.headers.get('Authorization')||'';if(!a.startsWith('Bearer '))return false;const [payload,sig]=a.slice(7).split('.');if(!payload||!sig)return false;if(await hmac(env.TOKEN_SECRET,payload)!==sig)return false;try{const d=JSON.parse(atob(payload.replace(/-/g,'+').replace(/_/g,'/')));return d.exp>Math.floor(Date.now()/1000)&&ALLOWED_PACKAGES.has(d.pkg);}catch{return false;}}
 
 // Access gate (2027-01-02, Abdul): only the StreamMax apps and
 // the 9771.help website may read the backend. Apps send their
@@ -177,7 +190,10 @@ async function handleConfig(request, env, ctx) {
   const cached = await cache.match(cacheKey);
   if (cached) return cached.clone();
 
-  const fetched = await fetchConfigText(env);
+  let kvText = null;
+  if (env.SCORES) { try { const t = await env.SCORES.get('config'); if (t && validConfig(t)) kvText = t; } catch {} }
+  const fetched = kvText ? { text: kvText, source: 'kv-config' }
+    : (env.CONFIG_SOURCE === 'kv' ? null : await fetchConfigText(env));
   let text = fetched?.text;
   let source = fetched?.source;
   if (!text && env.SCORES) {
@@ -271,7 +287,7 @@ export default {
           ...corsHeaders(request),
           'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
           'Access-Control-Allow-Headers':
-            'Content-Type, X-StreamMax-Package, x-report-token',
+            'Content-Type, X-StreamMax-Package, x-report-token, Authorization',
           'Access-Control-Max-Age': '86400',
         },
       });
@@ -279,7 +295,16 @@ export default {
     if (url.pathname === '/health' && request.method === 'GET') {
       return json({ ok: true });
     }
+    if (url.pathname === '/token' && request.method === 'POST') {
+      if (!hasAllowedPackage(request) || !env.TOKEN_SECRET) return json({ error: 'forbidden' }, 403);
+      let install = 'anon';
+      try { const b = await request.json(); if (typeof b.install === 'string' && /^[a-zA-Z0-9-]{8,64}$/.test(b.install)) install = b.install; } catch {}
+      return json(await issueToken(env, request.headers.get('X-StreamMax-Package').trim(), install));
+    }
     if (url.pathname === '/config' && request.method === 'GET') {
+      if (env.REQUIRE_TOKEN === '1' && !allowedOrigin(request) && !(await validToken(request, env))) {
+        return json({ error: 'forbidden' }, 403);
+      }
       if (!isAuthorized(request)) {
         return json({ error: 'forbidden' }, 403);
       }

@@ -175,7 +175,7 @@ class ServerConfigEntry {
 
 
 /// Generic editable server slot (Abdul 2027-01-01): backend
-/// `slots` mein 5 fixed slots hain. Slot khali/disabled ho to
+/// `slots` mein 10 fixed slots hain (top 10, Abdul 2027-01-02). Slot khali/disabled ho to
 /// app mein kuch nahi dikhta aur existing servers/backup bilkul
 /// waisay hi chalte hain. Abdul khud naam/provider/domain/movie
 /// + TV pattern/language/Hindi flag/ads info bhar kar enabled
@@ -293,7 +293,7 @@ class ServerSlotConfig {
         final slotNum = map['slot'] is num
             ? (map['slot'] as num).toInt()
             : int.tryParse(str(map['slot'])) ?? 0;
-        if (slotNum < 1 || slotNum > 5 || !seen.add(slotNum)) continue;
+        if (slotNum < 1 || slotNum > 10 || !seen.add(slotNum)) continue;
         final langRaw = str(map['language']).toLowerCase();
         final idRaw = str(map['idType']).toLowerCase();
         final adsRaw = map['ads'];
@@ -1248,7 +1248,7 @@ class ServerConfig {
           continue;
         }
       }
-      // Generic 5 slots: enabled + valid slot normal server ban
+      // Generic top-10 slots: enabled + valid slot normal server ban
       // kar merge hota hai; disabled/khali/ghalat slot skip,
       // existing servers aur backup bilkul preserve.
       final slots = ServerSlotConfig.tryParseList(decoded['slots']);

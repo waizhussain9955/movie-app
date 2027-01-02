@@ -52,4 +52,24 @@ void main() {
     expect(config.ads.scheduleOn, isFalse);
     expect(config.ads.autoDismissSeconds, 15);
   });
+
+  test('slots 6 to 10 are read, season and episode are clamped', () {
+    final config = TvServerConfig.tryParse(
+      '{"version":14,"servers":[{"id":"x","kind":"embed","enabled":true,'
+      '"status":"alive","orderEnglish":50,"orderHindi":50,'
+      '"movieUrlTemplate":"https://example.com/movie/{tmdb}"}],'
+      '"slots":[{"slot":10,"enabled":true,"displayOrder":10,'
+      '"language":"english",'
+      '"movieUrlTemplate":"https://example.net/movie/{tmdb}",'
+      '"tvUrlTemplate":"https://example.net/tv/{tmdb}/{season}/{episode}"}]}',
+    );
+    expect(config, isNotNull);
+    expect(config!.servers.any((s) => s.id == 'slot-10'), isTrue);
+    final slot = config.servers.firstWhere((s) => s.id == 'slot-10');
+    expect(
+      slot.buildUrl(tmdbId: 7, isTv: true, season: 0, episode: 0),
+      'https://example.net/tv/7/1/1',
+    );
+    expect(slot.buildUrl(tmdbId: 0), isNull);
+  });
 }

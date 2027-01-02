@@ -31,6 +31,9 @@ class TvAds {
   DateTime? _interstitialLoadedAt;
   bool _loadingInterstitial = false;
   bool _showing = false;
+  bool _attempting = false;
+  int _overlayGeneration = 0;
+  Timer? _scheduleRetryTimer;
   bool playerActive = false;
   bool _scheduleStarted = false;
   int _scheduledShown = 0;
@@ -70,7 +73,7 @@ class TvAds {
   void _restoreFocus() {
     final node = _focusBeforeAd;
     _focusBeforeAd = null;
-    if (node != null && node.canRequestFocus) {
+    if (node != null && node.canRequestFocus && node.context != null) {
       node.requestFocus();
     }
   }
@@ -125,6 +128,7 @@ class TvAds {
   }
 
   void closeOverlay() {
+    _overlayGeneration++;
     _overlayTimer?.cancel();
     _overlayTimer = null;
     final ad = overlayAd.value;
@@ -137,8 +141,9 @@ class TvAds {
   }
 
   Future<void> _showOverlay({required bool scheduled}) async {
+    final generation = ++_overlayGeneration;
     final ok = await ensureInitialised();
-    if (!ok || playerActive) {
+    if (!ok || playerActive || generation != _overlayGeneration) {
       _showing = false;
       return;
     }
@@ -150,9 +155,10 @@ class TvAds {
       request: const AdRequest(),
       listener: BannerAdListener(
         onAdLoaded: (_) {
-          if (playerActive) {
+          if (playerActive || generation != _overlayGeneration) {
             ad.dispose();
             _showing = false;
+            _restoreFocus();
             return;
           }
           overlayAd.value = ad;
@@ -178,6 +184,7 @@ class TvAds {
         onAdFailedToLoad: (failedAd, _) {
           failedAd.dispose();
           _showing = false;
+          _restoreFocus();
         },
       ),
     );
@@ -187,13 +194,27 @@ class TvAds {
   /// Fire-and-forget: shows only a ready ad past its cooldown,
   /// never over the player, always auto-dismissing in seconds.
   Future<void> maybeShowInterstitial({bool scheduled = false}) async {
-    if (_showing || overlayAd.value != null) return;
+    if (_attempting || _showing || overlayAd.value != null) return;
+    _attempting = true;
+    try {
+      await _maybeShowInterstitial(scheduled: scheduled);
+    } finally {
+      _attempting = false;
+    }
+  }
+
+  Future<void> _maybeShowInterstitial({bool scheduled = false}) async {
     if (!scheduled && !_ads.interstitialOn && !_ads.bannerOn) return;
     if (scheduled && !_ads.scheduleOn) return;
     if (playerActive) {
-      if (scheduled) {
-        Timer(const Duration(seconds: 60), () {
-          if (_ads.scheduleOn) maybeShowInterstitial(scheduled: true);
+      if (scheduled &&
+          _scheduledShown < _ads.scheduleMaxAdsPerSession) {
+        _scheduleRetryTimer?.cancel();
+        _scheduleRetryTimer = Timer(const Duration(seconds: 60), () {
+          if (_ads.scheduleOn &&
+              _scheduledShown < _ads.scheduleMaxAdsPerSession) {
+            maybeShowInterstitial(scheduled: true);
+          }
         });
       }
       return;
@@ -301,6 +322,11 @@ class TvAdOverlay extends StatelessWidget {
                   TvAds.instance.closeOverlay();
                   return KeyEventResult.handled;
                 }
+                // Trap focus: arrows/tab must not reach the
+                // content behind the ad overlay.
+                if (event is KeyDownEvent || event is KeyRepeatEvent) {
+                  return KeyEventResult.handled;
+                }
                 return KeyEventResult.ignored;
               },
               child: Center(
@@ -347,7 +373,8 @@ class _TvBannerAdState extends State<TvBannerAd> {
   bool _visible = false;
   Timer? _retryTimer;
   Timer? _hideTimer;
-  FocusNode? _focusBeforeBanner;
+  final _closeFocus = FocusNode();
+  bool _starting = false;
 
   @override
   void initState() {
@@ -365,9 +392,12 @@ class _TvBannerAdState extends State<TvBannerAd> {
   void _hide() {
     if (!mounted) return;
     _hideTimer?.cancel();
+    // Only move focus if the user is actually on the banner close
+    // button; auto-hide must never steal focus from browsing.
+    if (_closeFocus.hasFocus) {
+      FocusScope.of(context).nextFocus();
+    }
     setState(() => _visible = false);
-    final node = _focusBeforeBanner;
-    if (node != null && node.canRequestFocus) node.requestFocus();
     _retryTimer?.cancel();
     final repeat = TvServerConfigService.current.ads.bannerRepeatSeconds;
     _retryTimer = Timer(Duration(seconds: repeat), () {
@@ -376,6 +406,16 @@ class _TvBannerAdState extends State<TvBannerAd> {
   }
 
   Future<void> _start() async {
+    if (_starting) return;
+    _starting = true;
+    try {
+      await _startBanner();
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> _startBanner() async {
     await TvServerConfigService.ensureLoaded();
     if (!mounted) return;
     TvAds.instance.preloadInterstitial();
@@ -388,7 +428,6 @@ class _TvBannerAdState extends State<TvBannerAd> {
     }
     final ok = await TvAds.instance.ensureInitialised();
     if (!ok || !mounted || _ad != null) return;
-    _focusBeforeBanner = FocusManager.instance.primaryFocus;
     _ad = BannerAd(
       adUnitId: TvServerConfigService.current.ads.bannerUnitId,
       size: AdSize.leaderboard,
@@ -406,6 +445,7 @@ class _TvBannerAdState extends State<TvBannerAd> {
           ad.dispose();
           _ad = null;
           _loaded = false;
+          _retryTimer?.cancel();
           _retryTimer = Timer(const Duration(seconds: 60), () {
             if (mounted) _start();
           });
@@ -418,6 +458,7 @@ class _TvBannerAdState extends State<TvBannerAd> {
   void dispose() {
     _retryTimer?.cancel();
     _hideTimer?.cancel();
+    _closeFocus.dispose();
     _ad?.dispose();
     super.dispose();
   }
@@ -441,6 +482,7 @@ class _TvBannerAdState extends State<TvBannerAd> {
             ),
           ),
           IconButton(
+            focusNode: _closeFocus,
             tooltip: 'Ad band karo',
             icon: const Icon(Icons.close, color: Colors.white),
             onPressed: _hide,

@@ -130,6 +130,84 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _isLoading = true;
   bool _hasLoadedSuccessfully = false;
   bool _playbackStarted = false;
+  // Abdul 2027-01-02: chalti hui movie par bhi server switch ho
+  // raha tha. Wajah: PLAYBACK_STARTED ek hi baar bheja jata tha;
+  // bridge gate mein drop ho jaye ya duration gate slow ho to
+  // _playbackStarted false rehta tha aur watchdog / race ka 20s
+  // timeout / probe chalti movie ko bhi switch kar deta tha.
+  // Ye latch asal progress confirm hote hi lag jata hai aur is
+  // load ke liye har auto-switch rok deta hai. Manual switch,
+  // definite error (dummy/audio-only/extreme duration) aur
+  // episode/language change isay reset karte hain.
+  bool _actualPlaybackConfirmed = false;
+  int _confirmedPlaybackToken = -1;
+  bool get _playingHold =>
+      _playbackStarted ||
+      _playbackStartInProgress ||
+      (_actualPlaybackConfirmed &&
+          _confirmedPlaybackToken == _activeLoadToken);
+  void _noteActualPlayback() {
+    _actualPlaybackConfirmed = true;
+    _confirmedPlaybackToken = _activeLoadToken;
+    _loadWatchdogTimer?.cancel();
+    _changeServerPromptTimer?.cancel();
+  }
+
+  // Har nayi load par 30 second ka timer. Movie asal mein chal
+  // jaye to timer band. Na chale to sirf popup ayega, server
+  // khud change nahi hoga. User 'Change Server' dabaye to
+  // Choose Server khulega; 'Wait' dabaye to popup band, movie
+  // waisi hi load hoti rahegi.
+  void _armChangeServerPrompt() {
+    _changeServerPromptTimer?.cancel();
+    if (_isOfflineMode || _autoSwitchingEnabled) return;
+    final token = _activeLoadToken;
+    _changeServerPromptTimer = Timer(const Duration(seconds: 30), () {
+      if (!mounted || token != _activeLoadToken) return;
+      if (_playingHold || _autoSwitchingEnabled || _isOfflineMode) return;
+      if (_allMirrorsExhausted || _showEndScreen) return;
+      if (_changeServerPromptShownToken == token) return;
+      if (_changeServerPromptOpen) return;
+      _changeServerPromptShownToken = token;
+      _changeServerPromptOpen = true;
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF131720),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16)),
+          title: const Text('Change Server',
+              style: TextStyle(color: Colors.white, fontSize: 17)),
+          content: const Text(
+            'Movie 30 second se nahi chali. Dusra server khud '
+            'chuno, ya Choose Server mein Auto Switching dabao.',
+            style: TextStyle(color: Color(0xFF9EA3AE), height: 1.4),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Wait',
+                  style: TextStyle(color: Color(0xFF9EA3AE))),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                if (mounted) _openServerSheet();
+              },
+              child: const Text('Change Server',
+                  style: TextStyle(
+                      color: Color(0xFFE50914),
+                      fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      ).whenComplete(() => _changeServerPromptOpen = false);
+    });
+  }
+  void _clearActualPlayback() {
+    _actualPlaybackConfirmed = false;
+    _confirmedPlaybackToken = -1;
+  }
   // True while the active server loads through the iframe
   // wrapper (Vidly-type hosts that refuse direct loads): the
   // video then lives in a cross-origin frame the monitor cannot
@@ -263,6 +341,20 @@ class _PlayerScreenState extends State<PlayerScreen>
   bool _raceActive = false;
   bool _raceWinnerDeclared = false;
   int _automaticAttempts = 0;
+
+  // Abdul 2027-01-02 (manual server control): app khud server
+  // change NAHI karegi. Sirf ads block honge. Auto check sirf
+  // tab chalega jab user Choose Server mein sab se neeche
+  // 'Auto Switching' button khud dabaye. Manual server tap,
+  // episode/language change ya Retry par ye phir band ho jata hai.
+  bool _autoSwitchingEnabled = false;
+  // Auto Switching ke liye bache hue server (max 10 wali list).
+  List<int> _autoSwitchQueue = [];
+  // 30 second tak movie na chale to ek dafa 'Change Server'
+  // popup. Ek load par ek hi dafa, spam nahi.
+  Timer? _changeServerPromptTimer;
+  int _changeServerPromptShownToken = -1;
+  bool _changeServerPromptOpen = false;
 
   // ── Resume / watch history (local only, no server changes) ──────────
   Timer? _progressTimer;
@@ -499,10 +591,27 @@ class _PlayerScreenState extends State<PlayerScreen>
   Future<void> _pollAndSaveProgress() async {
     // Sweep1: a slow WebView JS read must not pile up
     // overlapping polls every 5s (hang / out-of-order saves).
-    if (!mounted || !_playbackStarted || _progressPollInFlight) return;
+    if (!mounted || _progressPollInFlight) return;
     _progressPollInFlight = true;
     try {
-      await _pollAndSaveProgressNow();
+      if (_playbackStarted) {
+        await _pollAndSaveProgressNow();
+      } else if (!_isOfflineMode && !_playbackStartInProgress) {
+        // Independent playing probe: bridge PLAYBACK_STARTED
+        // drop ho gaya ho to bhi asal progress dekh kar hold
+        // lagao, warna watchdog chalti movie switch kar deta hai.
+        final pos = await _readVideoPosition(timeoutSeconds: 1);
+        if (!mounted || _playbackStarted) return;
+        if (pos != null &&
+            !pos.paused &&
+            !pos.ended &&
+            pos.position > 0.25 &&
+            (pos.duration > 300 || pos.duration == 0)) {
+          _noteActualPlayback();
+          _playbackStartHandledKey = null;
+          _onPlaybackStarted();
+        }
+      }
     } finally {
       _progressPollInFlight = false;
     }
@@ -537,8 +646,11 @@ class _PlayerScreenState extends State<PlayerScreen>
           durationSeconds: pos.duration,
           isTv: widget.movie.mediaType == 'tv',
         )) {
-      _rejectWrongMovie();
+      _rejectWrongMovie(force: true);
       return;
+    }
+    if (!pos.paused && !pos.ended && pos.position > 0.25) {
+      _noteActualPlayback();
     }
     // Movie/episode finished: real title (over 5 min, so a short
     // provider ad never counts) at its end and paused/ended.
@@ -981,6 +1093,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     _cancelRace();
     _loadWatchdogTimer?.cancel();
     _connectingOverlayTimer?.cancel();
+    _changeServerPromptTimer?.cancel();
     _bridgeAwaitTimer?.cancel();
     _volumeHudTimer?.cancel();
     _brightnessHudTimer?.cancel();
@@ -1073,6 +1186,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       widget.movie.runtime ?? (widget.movie.mediaType == 'tv' ? 20 : 40);
 
   Future<void> _onPlaybackStarted() async {
+    if (_playbackStarted) {
+      _noteActualPlayback();
+      return;
+    }
     final serverIndex = _selectedServerIndex;
     final loadKey =
         '$_activeLoadToken|$serverIndex|${_progressSeason ?? 0}|${_progressEpisode ?? 0}';
@@ -1118,12 +1235,13 @@ class _PlayerScreenState extends State<PlayerScreen>
             durationSeconds: duration,
             isTv: widget.movie.mediaType == 'tv',
           )) {
-        _rejectWrongMovie();
+        _rejectWrongMovie(force: true);
         return;
       }
     }
 
     if (!mounted) return;
+    _noteActualPlayback();
     _loadWatchdogTimer?.cancel();
     // Wrong-movie fix (2026-12-31): playback starting is NOT
     // proof of the right movie (heading can match while the
@@ -1202,7 +1320,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// Skip/muted+seeked. Give ~8s: real movie playing = carry on,
   /// else leave this server (even if pinned) for the next one.
   void _onProviderAdDetected() {
-    if (_isOfflineMode || _playbackStarted) return;
+    if (_isOfflineMode || _playingHold) return;
     _providerAdThisLoad = true;
     _adsBlockedThisLoad++;
     if (_providerAdTimer != null) return;
@@ -1210,10 +1328,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     _providerAdTimer = Timer(const Duration(seconds: 8), () async {
       _providerAdTimer = null;
       if (!mounted || token != _activeLoadToken) return;
-      if (_playbackStarted || _isOfflineMode) return;
+      if (_playingHold || _isOfflineMode) return;
       final pos = await _readVideoPosition();
       if (!mounted || token != _activeLoadToken) return;
-      if (_playbackStarted) return;
+      if (_playingHold) return;
       if (pos != null && pos.duration > 300) {
         _playbackStartHandledKey = null;
         _onPlaybackStarted();
@@ -1243,6 +1361,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     _playbackStarted = false;
     _playbackStartInProgress = false;
+    _clearActualPlayback();
     _hasLoadedSuccessfully = false;
     _handleAutoFallback(
       'Server ne movie ki jagah ${durationSeconds.round()} second ka notice bheja, agla server try kar raha hoon.',
@@ -1258,11 +1377,16 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// of auto-switching, same as other failures.
   int _wrongMovieRejectedToken = -1;
 
-  void _rejectWrongMovie() {
+  void _rejectWrongMovie({bool force = false}) {
+    // Title/heading guess chalti movie ko switch nahi karega;
+    // sirf definite saboot (extreme duration) ya user ka apna
+    // 'ghalat movie' button (force) switch karega.
+    if (!force && _playingHold) return;
     if (_wrongMovieRejectedToken == _activeLoadToken) return;
     _wrongMovieRejectedToken = _activeLoadToken;
     _playbackStarted = false;
     _playbackStartInProgress = false;
+    _clearActualPlayback();
     _hasLoadedSuccessfully = false;
     // Wrong movie overrides a user pin: the user pinned a
     // server number, not a different film. Heavy score fail
@@ -1290,7 +1414,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// server may prove the title IS online somewhere, a second
   /// report ends the chain with a clear message.
   void _onNotStreamingYet() {
-    if (_isOfflineMode || _playbackStarted) return;
+    if (_isOfflineMode || _playingHold) return;
     if (_notStreamingYetToken == _activeLoadToken) return;
     _notStreamingYetToken = _activeLoadToken;
     _notStreamingYetCount++;
@@ -1299,6 +1423,20 @@ class _PlayerScreenState extends State<PlayerScreen>
     const clearReason =
         'Ye movie abhi cinema mein hai, online streaming par '
         'nahi ayi. Kuch hafton baad dobara check karo.';
+    if (!_autoSwitchingEnabled) {
+      // Manual mode: dusra server khud nahi lagega, sirf saaf
+      // message ayega. User chahe to khud server badal le.
+      _loadWatchdogTimer?.cancel();
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _contentNotFound = true;
+          _allMirrorsExhausted = true;
+          _lastErrorReason = clearReason;
+        });
+      }
+      return;
+    }
     if (_notStreamingYetCount < 2 &&
         _selectedServerIndex >= 0 &&
         _selectedServerIndex < _currentServers.length) {
@@ -1451,7 +1589,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       if (_playbackStarted ||
           _playbackStartInProgress ||
           _raceActive ||
-          _allMirrorsExhausted) {
+          _allMirrorsExhausted ||
+          // Manual mode: background probe selected server ko
+          // khud nahi badlegi aur list bhi nahi hilegi.
+          !_autoSwitchingEnabled) {
         return;
       }
       final currentKey = _selectedServerIndex >= 0 &&
@@ -1740,6 +1881,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           // though playback technically started.
           _rememberCurrentServerFailure();
           _playbackStarted = false;
+          _clearActualPlayback();
           _hasLoadedSuccessfully = false;
           _handleAutoFallback(reason, allowWhenLoaded: true);
         } else {
@@ -2157,6 +2299,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           _switchServer(indices[visibleIdx]);
         }
       },
+      // Sab se neeche wala button. Sirf ye dabane par app khud
+      // server check karke chalne wala lagayegi.
+      onAutoSwitching: _startAutoSwitching,
     );
   }
 
@@ -2649,7 +2794,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   Future<void> _onWatchdogFired(int loadToken) async {
     if (!mounted || loadToken != _activeLoadToken) return;
-    if (_playbackStarted) return;
+    if (_playingHold) return;
     if (_activeUsesIframeWrapper && _hasLoadedSuccessfully) {
       // Iframe-wrapper server: playback inside the cross-origin
       // frame is invisible to the monitor, so no
@@ -2671,8 +2816,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     // hai server change ho jata hai").
     final pos = await _readVideoPosition(timeoutSeconds: 1);
     if (!mounted || loadToken != _activeLoadToken) return;
-    if (_playbackStarted || _playbackStartInProgress) return;
-    if (pos != null && !pos.paused && pos.position > 0.25) {
+    if (_playingHold) return;
+    if (pos != null && !pos.paused && !pos.ended && pos.position > 0.25) {
+      _noteActualPlayback();
       // Actually playing; the bridge message was just late.
       _playbackStartHandledKey = null;
       _onPlaybackStarted();
@@ -2733,7 +2879,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// landed URL itself and fall back at once instead of
   /// marking the ad page loaded and waiting out the watchdog.
   bool _handleAdEscapeUrl(String url) {
-    if (_isOfflineMode || _playbackStarted) return false;
+    if (_isOfflineMode || _playingHold) return false;
     if (url == 'about:blank' || url.startsWith('blob:')) return false;
     if (!AdBlockerService.isExplicitlyBlockedUrl(url)) return false;
     if (_adEscapeHandledToken == _activeLoadToken) return true;
@@ -2833,6 +2979,31 @@ class _PlayerScreenState extends State<PlayerScreen>
     return pool;
   }
 
+  // User ne khud 'Auto Switching' dabaya: ab app max 10 wali
+  // list check karegi (4-4 ke batch mein race) aur pehla asal
+  // chalne wala server lagayegi. Chalti movie par ye kuch
+  // nahi karega.
+  void _startAutoSwitching() {
+    if (_isOfflineMode || _currentServers.isEmpty || _playingHold) return;
+    _autoSwitchingEnabled = true;
+    _changeServerPromptTimer?.cancel();
+    _fallbackAttempts = 0;
+    _triedConfigIds.clear();
+    _notStreamingYetCount = 0;
+    _contentNotFound = false;
+    _allMirrorsExhausted = false;
+    _lastErrorReason = null;
+    _playbackStarted = false;
+    _playbackStartInProgress = false;
+    _playbackStartHandledKey = null;
+    _clearActualPlayback();
+    _autoSwitchQueue = _manualServerIndices()
+        .where((i) => i != _selectedServerIndex)
+        .toList();
+    if (mounted) setState(() => _isLoading = true);
+    _startServerRace(startIndex: _selectedServerIndex);
+  }
+
   void _showMovieUnavailable() {
     _loadWatchdogTimer?.cancel();
     if (!mounted) return;
@@ -2868,6 +3039,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     String reason,
   ) {
     if (attempt.settled) return;
+    // Visible server asal mein chal raha ho to race timeout /
+    // hidden error usay blank/switch nahi karega.
+    if (attempt.isVisible && _playingHold) return;
     attempt.settled = true;
     attempt.timer?.cancel();
     attempt.controller
@@ -3111,12 +3285,28 @@ class _PlayerScreenState extends State<PlayerScreen>
   /// wins and losers are cancelled immediately.
   Future<void> _startServerRace({required int startIndex}) async {
     if (_isOfflineMode || _currentServers.isEmpty) return;
+    if (!_autoSwitchingEnabled) {
+      // Manual mode (default): sirf chuna hua ek server load
+      // hoga. Koi hidden race, koi khud switch nahi. Ads
+      // blocking pehle jaisi chalegi.
+      _cancelRace();
+      _selectedServerIndex =
+          startIndex.clamp(0, _currentServers.length - 1).toInt();
+      _serverLoadStartedAt = DateTime.now();
+      _attachMainDelegate(_webController);
+      _startWatchdogTimer();
+      _loadActiveStream(_currentServers[_selectedServerIndex].url);
+      return;
+    }
+    _clearActualPlayback();
     _cancelRace();
     final generation = _raceGeneration;
+    // Auto Switching sirf max 10 wali list check karega:
+    // pehle current server, phir queue walay baqi server.
     final order = <int>[
       if (startIndex >= 0 && startIndex < _currentServers.length) startIndex,
-      for (var i = 0; i < _currentServers.length; i++)
-        if (i != startIndex) i,
+      for (final i in _autoSwitchQueue)
+        if (i != startIndex && i >= 0 && i < _currentServers.length) i,
     ];
     final candidates = order.take(_raceConfig.maxParallel).toList();
     _automaticAttempts = candidates.length;
@@ -3229,6 +3419,18 @@ class _PlayerScreenState extends State<PlayerScreen>
     _raceCoordinator = null;
     if (winner == null) {
       _cancelRace();
+      // Pehle 4 na chalein to baqi list ka agla batch check
+      // karo, kul max 10 server. Sab fail hon tab unavailable.
+      final tried = candidates.toSet();
+      _autoSwitchQueue =
+          _autoSwitchQueue.where((i) => !tried.contains(i)).toList();
+      if (_autoSwitchQueue.isNotEmpty && !_playingHold) {
+        final next = _autoSwitchQueue.first;
+        _autoSwitchQueue = _autoSwitchQueue.skip(1).toList();
+        _startServerRace(startIndex: next);
+        return;
+      }
+      _autoSwitchingEnabled = false;
       _showMovieUnavailable();
       return;
     }
@@ -3245,10 +3447,23 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
     }
     _raceAttempts.clear();
-    if (winningAttempt.isVisible) {
+    if (!winningAttempt.isVisible && _playingHold) {
+      // Visible movie pehle hi chal rahi hai; hidden winner ke
+      // liye chalti movie switch nahi hogi.
+      winningAttempt.controller
+          .loadRequest(Uri.parse('about:blank'))
+          .catchError((_) {});
       if (mounted) setState(() {});
       return;
     }
+    if (winningAttempt.isVisible) {
+      _autoSwitchingEnabled = false;
+      _autoSwitchQueue = [];
+      if (mounted) setState(() {});
+      return;
+    }
+    _autoSwitchingEnabled = false;
+    _autoSwitchQueue = [];
     // Hidden winner becomes the visible player without a
     // reload, so its proven playback position is preserved.
     final oldController = _webController;
@@ -3531,8 +3746,15 @@ class _PlayerScreenState extends State<PlayerScreen>
             if (!v._smTracked) {
               v._smTracked = true;
               v.addEventListener('playing', function() {
-                if (!v._smStartedSent && window.StreamMaxBridge) {
-                  v._smStartedSent = true;
+                // Ek baar wala signal drop ho jaye to app ko
+                // playing pata hi nahi chalta tha aur watchdog
+                // chalti movie switch kar deta tha. Ab throttled
+                // repeat hai; Dart pehle confirm par hold laga
+                // kar baaki repeats ignore kar deta hai.
+                var nowMs2 = Date.now();
+                if (window.StreamMaxBridge &&
+                    nowMs2 - (v._smStartedSentAt || 0) > 2000) {
+                  v._smStartedSentAt = nowMs2;
                   window.StreamMaxBridge.postMessage('PLAYBACK_STARTED');
                 }
               });
@@ -3607,7 +3829,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     'LOAD_PROGRESS:' + lvl);
               }
             }
-            if (!v.paused && v.currentTime > 0) {
+            if (!v.paused && v.currentTime > 0.25 && v.videoWidth > 0) {
               // Finding 152: unmute once for autoplay only; after
               // that the user's mute/volume choice is respected.
               if (window.__smRaceMuted) {
@@ -3617,8 +3839,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                 if (v.muted) v.muted = false;
                 if (v.volume === 0) v.volume = 1;
               }
-              if (!v._smStartedSent && window.StreamMaxBridge) {
-                v._smStartedSent = true;
+              var nowMs3 = Date.now();
+              if (window.StreamMaxBridge &&
+                  nowMs3 - (v._smStartedSentAt || 0) > 2000) {
+                v._smStartedSentAt = nowMs3;
                 window.StreamMaxBridge.postMessage('PLAYBACK_STARTED');
               }
             }
@@ -3789,6 +4013,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _loadActiveStream(String url) {
+    _armChangeServerPrompt();
+    _clearActualPlayback();
     _bridgeAwaitingPageStart = true; // Finding 202
     // Finding 276: a load is actually starting now, so Connecting
     // must show for THIS load even if an earlier timer dismissed
@@ -3896,7 +4122,39 @@ class _PlayerScreenState extends State<PlayerScreen>
       }
       return;
     }
-    if (_playbackStarted) return;
+    if (_playingHold) return;
+    if (!_autoSwitchingEnabled) {
+      // Manual mode: server fail ho jaye to bhi app khud dusra
+      // server nahi lagayegi. Sirf banner ayega jahan se user
+      // khud Change Server / Auto Switching chun sakta hai.
+      // Ghalat movie / notice / ad page screen se hata do taake
+      // wo chalti na rahe; naya server user hi chune ga.
+      _loadWatchdogTimer?.cancel();
+      _countResumeAttemptFailed();
+      _playbackStartInProgress = false;
+      _rememberCurrentServerFailure(days: rememberDays);
+      _setAttemptState(_selectedServerIndex, PlaybackAttemptState.failed);
+      final lower = reason.toLowerCase();
+      if (lower.contains('ghalat') ||
+          lower.contains('notice') ||
+          lower.contains('ad page') ||
+          lower.contains('provider ka ad')) {
+        _webController
+            .loadRequest(Uri.parse('about:blank'))
+            .catchError((_) {});
+      }
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _contentNotFound = true;
+          _failoverBannerDismissed = false;
+          _lastErrorReason =
+              'Ye server nahi chal raha. Change Server se dusra '
+              'server chuno, ya Auto Switching dabao.';
+        });
+      }
+      return;
+    }
     if (_raceActive) {
       final visible = _raceAttempts.where((a) => a.isVisible).toList();
       if (visible.isNotEmpty) {
@@ -4002,6 +4260,12 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   void _switchServer(int index, {bool auto = false, bool force = false}) {
     if (index < 0 || index >= _currentServers.length) return;
+    // Chalti movie par auto-switch kabhi nahi; manual hamesha chalega.
+    if (auto && _playingHold) return;
+    // Manual mode mein auto switch bilkul band: sirf user ke
+    // 'Auto Switching' dabane par hi auto chalega.
+    if (auto && !_autoSwitchingEnabled) return;
+    if (!auto) _clearActualPlayback();
     // Finding 107: re-selecting the playing server is a no-op
     // (no reload, no pinning, no fallback reset). Explicit
     // Retry/Reload passes force: true.
@@ -4014,6 +4278,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     if (!auto) {
+      // User ne khud server chuna: auto band, ab sirf yehi
+      // server chalega jab tak user khud na badle.
+      _autoSwitchingEnabled = false;
+      _autoSwitchQueue = [];
       _cancelRace();
       _automaticAttempts = 1;
     }
@@ -4102,10 +4370,16 @@ class _PlayerScreenState extends State<PlayerScreen>
       _startOfflinePlayback();
       return;
     }
+    _autoSwitchingEnabled = false;
+    _autoSwitchQueue = [];
     _fallbackAttempts = 0;
     _triedConfigIds.clear();
     _notStreamingYetCount = 0;
     _attemptStates.clear();
+    _playbackStarted = false;
+    _playbackStartInProgress = false;
+    _playbackStartHandledKey = null;
+    _clearActualPlayback();
     if (_currentServers.isEmpty) {
       // Finding 132: Retry with no servers re-resolves instead
       // of silently doing nothing.
@@ -4211,6 +4485,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
     _clearEndScreenForNewPlayback();
     _cancelPendingAutoDownload(); // Finding 182
+    _autoSwitchingEnabled = false;
+    _autoSwitchQueue = [];
     final switchSeq = ++_episodeSwitchSeq;
     // Save the outgoing episode's progress before switching identity.
     await _pollAndSaveProgress();
@@ -4470,6 +4746,8 @@ class _PlayerScreenState extends State<PlayerScreen>
       _playbackStarted = false;
       _playbackStartInProgress = false;
       _userPinnedServer = false;
+      _autoSwitchingEnabled = false;
+      _autoSwitchQueue = [];
       _episodeServerConfigId = null;
       _episodeServerUserSelected = false;
       _fallbackAttempts = 0;
@@ -4764,7 +5042,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                           } else if (val == 'reload') {
                             _retryCurrentServer();
                           } else if (val == 'wrongMovie') {
-                            _rejectWrongMovie();
+                            _rejectWrongMovie(force: true);
                           }
                         },
                         itemBuilder: (ctx) => [

@@ -27,6 +27,11 @@ void showServerSelectionSheet({
 
   /// Row positions with a verified Hindi source.
   Set<int> hindiFlagIndices = const {},
+
+  /// Sab se neeche 'Auto Switching' button. Null ho to button
+  /// nahi dikhta. Ye dabane par hi app khud server check
+  /// karke chalne wala lagati hai; warna kabhi khud nahi badalti.
+  VoidCallback? onAutoSwitching,
 }) {
   final effectiveListenable =
       selectedListenable ?? ValueNotifier<int>(selectedIndex);
@@ -207,6 +212,47 @@ void showServerSelectionSheet({
                             ),
                           );
                         }),
+                        if (onAutoSwitching != null) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFE50914)
+                                  .withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                  color: const Color(0xFFE50914)),
+                            ),
+                            child: ListTile(
+                              dense: true,
+                              leading: const CircleAvatar(
+                                radius: 12,
+                                backgroundColor: Color(0xFFE50914),
+                                child: Icon(Icons.autorenew_rounded,
+                                    color: Colors.white, size: 14),
+                              ),
+                              title: const Text(
+                                'Auto Switching',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              subtitle: const Text(
+                                'App khud server check karke chalne '
+                                'wala lagayegi',
+                                style: TextStyle(
+                                    color: Color(0xFF9EA3AE),
+                                    fontSize: 10.5),
+                              ),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                onAutoSwitching();
+                              },
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 6),
                         Container(
                           padding: const EdgeInsets.all(12),

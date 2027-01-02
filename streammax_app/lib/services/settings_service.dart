@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'pin_lockout_logic.dart';
+import 'profile_sync_service.dart';
 
 /// Persisted user settings for playback quality, Wi-Fi-only downloads,
 /// and salted-SHA256 parental control PIN protection.
@@ -733,8 +734,16 @@ extension SettingsServiceProfile on SettingsService {
               encoded) {
         return false;
       }
+      final previousName = profileNameNotifier.value;
       profileNameNotifier.value = trimmed;
       profileColorNotifier.value = color;
+      // Abdul 2027-01-02: naam badle to Firebase mein mobile
+      // model ke sath save ho, purana naam history mein rahe.
+      // Sirf rang badle to history mein kuch nahi jayega.
+      // Background mein hai, save kabhi is par nahi rukta.
+      if (trimmed.isNotEmpty && trimmed != previousName) {
+        ProfileSyncService.syncName(trimmed);
+      }
       return true;
     } catch (e) {
       debugPrint('[SettingsService] Profile save error: $e');

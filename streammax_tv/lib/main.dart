@@ -29,6 +29,18 @@ void logTv(String name, [Map<String, Object>? params]) {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Launch must never hang on Firebase/prefs: if init stalls, the
+  // app still opens and analytics simply stays off for this run.
+  try {
+    await _initServices().timeout(const Duration(seconds: 4));
+  } catch (_) {}
+  unawaited(TvServerConfigService.ensureLoaded());
+  SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  runApp(const StreamMaxTvApp());
+}
+
+Future<void> _initServices() async {
   try {
     await Firebase.initializeApp();
     await FirebaseAnalytics.instance.logAppOpen();
@@ -45,12 +57,6 @@ Future<void> main() async {
       await FirebaseAnalytics.instance.setUserProperty(name: 'user_name', value: savedName);
     }
   } catch (_) {}
-  // Backend Phase 5: same servers.json as mobile + website.
-  // Fire-and-forget; defaults cover playback until it lands.
-  unawaited(TvServerConfigService.ensureLoaded());
-  SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
-  SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-  runApp(const StreamMaxTvApp());
 }
 
 class StreamMaxTvApp extends StatelessWidget {
@@ -89,12 +95,12 @@ class TitleItem {
   final int id; final String name; final String? poster; final String? backdrop;
   final String overview; final String year; final double rating; final bool isTv;
   TitleItem.fromJson(Map<String, dynamic> j, this.isTv)
-      : id = j['id'] ?? 0,
-        name = (j['title'] ?? j['name'] ?? '') as String,
-        poster = j['poster_path'] != null ? '$_img${j['poster_path']}' : null,
-        backdrop = j['backdrop_path'] != null ? '$_backdrop${j['backdrop_path']}' : null,
-        overview = (j['overview'] ?? '') as String,
-        year = ((j['release_date'] ?? j['first_air_date'] ?? '') as String).split('-').first,
+      : id = (j['id'] as num?)?.toInt() ?? 0,
+        name = (j['title'] ?? j['name'] ?? '').toString(),
+        poster = j['poster_path'] is String ? '$_img${j['poster_path']}' : null,
+        backdrop = j['backdrop_path'] is String ? '$_backdrop${j['backdrop_path']}' : null,
+        overview = (j['overview'] ?? '').toString(),
+        year = (j['release_date'] ?? j['first_air_date'] ?? '').toString().split('-').first,
         rating = (j['vote_average'] as num?)?.toDouble() ?? 0;
   TitleItem.manual({required this.id, required this.name, this.poster, this.backdrop,
     this.overview = '', this.year = '', this.rating = 0, required this.isTv});
@@ -103,9 +109,13 @@ class TitleItem {
   static TitleItem? decode(String e) {
     try {
       final j = json.decode(e) as Map<String, dynamic>;
-      return TitleItem.manual(id: j['id'] ?? 0, name: j['name'] ?? '',
-        poster: j['poster'], backdrop: j['backdrop'], overview: j['overview'] ?? '',
-        year: j['year'] ?? '', rating: (j['rating'] as num?)?.toDouble() ?? 0,
+      return TitleItem.manual(id: (j['id'] as num?)?.toInt() ?? 0,
+        name: (j['name'] ?? '').toString(),
+        poster: j['poster'] is String ? j['poster'] as String : null,
+        backdrop: j['backdrop'] is String ? j['backdrop'] as String : null,
+        overview: (j['overview'] ?? '').toString(),
+        year: (j['year'] ?? '').toString(),
+        rating: (j['rating'] as num?)?.toDouble() ?? 0,
         isTv: j['isTv'] == true);
     } catch (_) { return null; }
   }
@@ -116,7 +126,7 @@ Future<List<TitleItem>> _fetch(String path, bool isTv) async {
     final r = await http.get(Uri.parse('$_base$path${path.contains('?') ? '&' : '?'}api_key=$_apiKey&page=1')).timeout(const Duration(seconds: 12));
     if (r.statusCode != 200) return [];
     final results = (json.decode(r.body)['results'] as List?) ?? [];
-    return results.map((e) => TitleItem.fromJson(e as Map<String, dynamic>, isTv)).where((t) => t.poster != null).toList();
+    return results.whereType<Map<String, dynamic>>().map((e) => TitleItem.fromJson(e, isTv)).where((t) => t.poster != null).toList();
   } catch (_) { return []; }
 }
 
@@ -126,13 +136,14 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  late final Future<List<(String, List<TitleItem>)>> _rows = _load();
+  late Future<List<(String, List<TitleItem>)>> _rows = _load();
   final _pageController = PageController();
   Timer? _sliderTimer;
   Timer? _clockTimer;
   int _sliderIndex = 0;
   int _heroCount = 5;
   final _sidebarFocus = FocusNode();
+  final _heroFocusNodes = List.generate(5, (_) => FocusNode());
   String _selected = 'Home';
   @override
   void initState() {
@@ -140,7 +151,8 @@ class _HomeScreenState extends State<HomeScreen> {
     _startupDialogs();
     _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) { if (mounted) setState(() {}); });
     _sliderTimer = Timer.periodic(const Duration(seconds: 6), (_) {
-      if (!_pageController.hasClients || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+      if (!mounted || !_pageController.hasClients) return;
+      if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
       final current = _pageController.page?.round() ?? _sliderIndex;
       if (_heroCount <= 1) return;
       _sliderIndex = (current + 1) % _heroCount;
@@ -148,7 +160,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
   @override
-  void dispose() { _clockTimer?.cancel(); _sliderTimer?.cancel(); _pageController.dispose(); _sidebarFocus.dispose(); super.dispose(); }
+  void dispose() { _clockTimer?.cancel(); _sliderTimer?.cancel(); _pageController.dispose(); _sidebarFocus.dispose(); for (final n in _heroFocusNodes) { n.dispose(); } super.dispose(); }
   Future<void> _startupDialogs() async { await _namePrompt(); if (mounted) await _checkUpdate(); }
   Future<void> _namePrompt() async {
     final prefs = await SharedPreferences.getInstance();
@@ -159,6 +171,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (count < 4 || !mounted) return;
     if (prefs.getBool('tv_name_prompt_shown') == true) return;
     await prefs.setBool('tv_name_prompt_shown', true);
+    if (!mounted) return;
     final ctrl = TextEditingController();
     final textNode = FocusNode();
     final laterNode = FocusNode();
@@ -197,6 +210,10 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
+    ctrl.dispose();
+    textNode.dispose();
+    laterNode.dispose();
+    saveNode.dispose();
   }
   Future<void> _checkUpdate() async {
     // 9771.help first (future home), then testing, then legacy.
@@ -312,6 +329,8 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         );
+        cancelNode.dispose();
+        exitNode.dispose();
         if (exit == true) SystemNavigator.pop();
       },
       child: Scaffold(
@@ -347,13 +366,30 @@ class _HomeScreenState extends State<HomeScreen> {
                 builder: (context, snap) {
                   if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator(color: _red));
                   final rows = snap.data ?? [];
-                  if (rows.isEmpty) return const Center(child: Text('No internet connection. Check your Wi-Fi and reopen the app.', style: TextStyle(fontSize: 24)));
+                  if (rows.isEmpty) {
+                    return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const Text('No internet connection. Check your Wi-Fi and try again.',
+                          style: TextStyle(fontSize: 24)),
+                      const SizedBox(height: 24),
+                      _FocusButton(label: 'Retry', autofocus: true,
+                          onPressed: () => setState(() => _rows = _load())),
+                    ]));
+                  }
                   final heroes = rows.first.$2.take(5).toList();
                   _heroCount = heroes.length;
                   return ListView(physics: const AlwaysScrollableScrollPhysics(), padding: const EdgeInsets.only(bottom: 36), children: [
                     SizedBox(height: 340, child: PageView.builder(
                       controller: _pageController, itemCount: heroes.length,
-                      onPageChanged: (i) => setState(() => _sliderIndex = i),
+                      onPageChanged: (i) {
+                        final heroHadFocus =
+                            _heroFocusNodes.any((n) => n.hasFocus);
+                        setState(() => _sliderIndex = i);
+                        if (heroHadFocus && i < _heroFocusNodes.length) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) _heroFocusNodes[i].requestFocus();
+                          });
+                        }
+                      },
                       itemBuilder: (context, idx) {
                         final hero = heroes[idx];
                         return Focus(
@@ -397,6 +433,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               const SizedBox(height: 16),
                               Row(children: [
                                 _FocusButton(label: '▶ Watch Now', autofocus: idx == 0, scrollIntoView: false,
+                                  focusNode: idx < _heroFocusNodes.length ? _heroFocusNodes[idx] : null,
                                   onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DetailsScreen(item: hero)))),
 
                                 const Spacer(),
@@ -447,7 +484,7 @@ class _IconBtnState extends State<_IconBtn> {
   bool _f = false;
   @override
   Widget build(BuildContext context) => Focus(
-    onFocusChange: (f) => setState(() => _f = f),
+    onFocusChange: (f) { if (mounted) setState(() => _f = f); },
     onKeyEvent: (n, e) {
       if (e is KeyDownEvent && (e.logicalKey == LogicalKeyboardKey.select || e.logicalKey == LogicalKeyboardKey.enter)) {
         widget.onPressed(); return KeyEventResult.handled;
@@ -475,7 +512,7 @@ class _NavItemState extends State<_NavItem> {
     padding: const EdgeInsets.only(bottom: 8),
     child: Focus(
       focusNode: widget.focusNode,
-      onFocusChange: (f) => setState(() => _f = f),
+      onFocusChange: (f) { if (mounted) setState(() => _f = f); },
       onKeyEvent: (n, e) {
         if (e is KeyDownEvent && (e.logicalKey == LogicalKeyboardKey.select || e.logicalKey == LogicalKeyboardKey.enter)) {
           widget.onPressed(); return KeyEventResult.handled;
@@ -512,6 +549,7 @@ class _CategoryCardState extends State<_CategoryCard> {
   @override
   Widget build(BuildContext context) => Focus(
     onFocusChange: (f) {
+      if (!mounted) return;
       setState(() => _f = f);
       if (f) Scrollable.ensureVisible(context, duration: const Duration(milliseconds: 300), alignment: 0.2);
     },
@@ -578,6 +616,7 @@ class _CardState extends State<_Card> {
       child: Focus(
         autofocus: widget.autofocus,
         onFocusChange: (f) {
+          if (!mounted) return;
           setState(() => _focused = f);
           if (f) Scrollable.ensureVisible(context, duration: const Duration(milliseconds: 300), alignment: 0.2);
         },
@@ -670,7 +709,16 @@ class _DetailsScreenState extends State<DetailsScreen> {
     try {
       final path = t.isTv ? '/tv/${t.id}?append_to_response=external_ids,credits,similar' : '/movie/${t.id}?append_to_response=credits,similar';
       final r = await http.get(Uri.parse('$_base$path&api_key=$_apiKey')).timeout(const Duration(seconds: 12));
-      if (r.statusCode != 200 || !mounted) { if(mounted) setState(()=>_detailsFailed=true); return; }
+      if (!mounted) return;
+      if (r.statusCode != 200) {
+        if (_detailsTries++ < 2) {
+          await Future.delayed(const Duration(seconds: 2));
+          if (mounted) _loadDetails();
+        } else {
+          setState(() => _detailsFailed = true);
+        }
+        return;
+      }
       final d = json.decode(r.body) as Map<String, dynamic>;
       if (!mounted) return;
       _loadEpisodes();
@@ -678,16 +726,32 @@ class _DetailsScreenState extends State<DetailsScreen> {
         final rawImdb = t.isTv ? ((d['external_ids'] as Map?)?['imdb_id'] as String?) : (d['imdb_id'] as String?);
         _imdbId = (rawImdb == null || rawImdb.trim().isEmpty) ? null : rawImdb.trim();
         _detailsFailed = _imdbId == null;
-        _genres = ((d['genres'] as List?) ?? []).map((g) => g['name']).join('  •  ');
-        final rt = d['runtime'] as int?;
+        _genres = ((d['genres'] as List?) ?? [])
+            .whereType<Map>()
+            .map((g) => (g['name'] ?? '').toString())
+            .where((g) => g.isNotEmpty)
+            .join('  •  ');
+        final rt = (d['runtime'] as num?)?.toInt();
         _runtime = rt != null && rt > 0 ? '${rt ~/ 60}h ${rt % 60}m' : '';
-        _cast = (((d['credits'] as Map?)?['cast'] as List?) ?? []).take(6).map((c) => c['name']).join(', ');
+        _cast = (((d['credits'] as Map?)?['cast'] as List?) ?? [])
+            .whereType<Map>()
+            .take(6)
+            .map((c) => (c['name'] ?? '').toString())
+            .where((c) => c.isNotEmpty)
+            .join(', ');
         _similar = (((d['similar'] as Map?)?['results'] as List?) ?? [])
-            .map((e) => TitleItem.fromJson(e as Map<String, dynamic>, t.isTv))
+            .whereType<Map<String, dynamic>>()
+            .map((e) => TitleItem.fromJson(e, t.isTv))
             .where((e) => e.poster != null).take(12).toList();
         final seasons = (d['seasons'] as List?) ?? [];
-        _seasons = [for (final x in seasons) if (((x['season_number'] as int?) ?? 0) > 0)
-          ((x['season_number'] as int), (x['episode_count'] as int?) ?? 1)];
+        _seasons = [
+          for (final x in seasons.whereType<Map>())
+            if (((x['season_number'] as num?)?.toInt() ?? 0) > 0)
+              (
+                (x['season_number'] as num).toInt(),
+                ((x['episode_count'] as num?)?.toInt() ?? 1).clamp(1, 999),
+              )
+        ];
         if (_seasons.isNotEmpty) {
           _episodeCount = _seasons.firstWhere((x) => x.$1 == _season, orElse: () => _seasons.first).$2;
         }
@@ -721,7 +785,11 @@ class _DetailsScreenState extends State<DetailsScreen> {
       final d = json.decode(r.body) as Map<String, dynamic>;
       final eps = (d['episodes'] as List?) ?? [];
       setState(() {
-        _episodes = [for (final e in eps) ((e['episode_number'] as int?) ?? 0, (e['name'] as String?) ?? '')];
+        _episodes = [
+          for (final e in eps.whereType<Map>())
+            if (((e['episode_number'] as num?)?.toInt() ?? 0) > 0)
+              ((e['episode_number'] as num).toInt(), (e['name'] ?? '').toString())
+        ];
         if (_episodes.isNotEmpty) _episodeCount = _episodes.length;
       });
     } catch (_) {}
@@ -734,7 +802,9 @@ class _DetailsScreenState extends State<DetailsScreen> {
           content: Text('HD Hindi is not available for this title yet')));
       return;
     }
-    logTv('play_title', {'title': t.name, 'type': t.isTv ? 'series' : 'movie', 'season': resume ? _resumeSeason : _season, 'episode': resume ? _resumeEpisode : _episode, 'server': servers[i].$1});
+    final playSeason = (resume ? _resumeSeason : _season).clamp(1, 999);
+    final playEpisode = (resume ? _resumeEpisode : _episode).clamp(1, 9999);
+    logTv('play_title', {'title': t.name, 'type': t.isTv ? 'series' : 'movie', 'season': playSeason, 'episode': playEpisode, 'server': servers[i].$1});
     saveHistory('tv_watch_history', t.encode());
     final baseUrl = servers[i].$2;
     // VidLink accepts a startAt query value; other config servers
@@ -745,7 +815,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
         : baseUrl;
     Navigator.push(context, MaterialPageRoute(builder: (_) => PlayerScreen(
       url: playUrl, title: t.name,
-      resumeKey: 'resume_${t.isTv ? 'tv' : 'movie'}_${t.id}', season: resume ? _resumeSeason : _season, episode: resume ? _resumeEpisode : _episode,
+      resumeKey: 'resume_${t.isTv ? 'tv' : 'movie'}_${t.id}', season: playSeason, episode: playEpisode,
       startAt: resume ? _resumeAt : 0)));
   }
 
@@ -792,6 +862,7 @@ class _DetailsScreenState extends State<DetailsScreen> {
   @override
   Widget build(BuildContext context) {
     final t = widget.item;
+    final servers = _servers;
     return Scaffold(
       body: Stack(children: [
         if (t.backdrop != null)
@@ -861,8 +932,8 @@ class _DetailsScreenState extends State<DetailsScreen> {
                       duration: const Duration(seconds: 2)));
                   }
                 }),
-                for (var i = 0; i < _servers.length; i++)
-                  _tvButton('▶ ${_servers[i].$1}', _servers[i].$2.isEmpty ? () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('HD Hindi is not available for this title yet'))) : () => _play(i),
+                for (var i = 0; i < servers.length; i++)
+                  _tvButton('▶ ${servers[i].$1}', servers[i].$2.isEmpty ? () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('HD Hindi is not available for this title yet'))) : () => _play(i),
                       autofocus: i == 0 && _resumeAt <= 30),
               ]),
               if (_similar.isNotEmpty) _Row(title: 'Similar', items: _similar),
@@ -883,6 +954,11 @@ class PlayerScreen extends StatefulWidget {
 }
 
 class _PlayerScreenState extends State<PlayerScreen> {
+  bool _pageLoaded = false;
+  bool _loadFailed = false;
+  Timer? _slowTimer;
+  int _lastSavedPos = 0;
+  DateTime? _lastSavedAt;
   double _menuX = 0.56;
   double _menuY = 0.92;
   bool _menuMode = false;
@@ -902,6 +978,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
     ..setUserAgent('Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36')
     ..setBackgroundColor(Colors.black)
     ..setNavigationDelegate(NavigationDelegate(
+      onPageStarted: (_) {
+        if (mounted && !_pageLoaded) setState(() => _loadFailed = false);
+      },
+      onWebResourceError: (error) {
+        // Main-frame failure only: show a manual-choice hint.
+        // Never auto-switch: the user picks another server.
+        if (error.isForMainFrame == true && mounted) {
+          setState(() { _loadFailed = true; _pageLoaded = true; });
+        }
+      },
       onNavigationRequest: (req) {
         final host = Uri.tryParse(req.url)?.host ?? '';
         // Exact host or subdomain only. Generic words like
@@ -911,7 +997,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
             _allowedHosts.any((d) => host == d || host.endsWith('.$d'));
         return ok ? NavigationDecision.navigate : NavigationDecision.prevent;
       },
-      onPageFinished: (_) => _controller.runJavaScript(r'''
+      onPageFinished: (_) {
+        if (mounted) setState(() { _pageLoaded = true; _loadFailed = false; });
+        _runJs(r'''
         var STARTAT = STARTATVALUE;
         (function(){
           try { window.open = function(){ return null; }; } catch(e) {}
@@ -991,13 +1079,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
         })();
       '''.replaceAll('STARTATVALUE', '${widget.startAt}')
           .replaceAll('GOODHOSTSVALUE',
-              json.encode(_allowedHosts.toList()))),
+              json.encode(_allowedHosts.toList())));
+      },
     ))
     ..addJavaScriptChannel('Resume', onMessageReceived: (msg) async {
       final key = widget.resumeKey;
       if (key == null) return;
       final pos = double.tryParse(msg.message)?.round() ?? 0;
       if (pos < 10) return;
+      // JS reports every second; writing prefs that often is waste.
+      final now = DateTime.now();
+      if (_lastSavedAt != null &&
+          now.difference(_lastSavedAt!) < const Duration(seconds: 5) &&
+          (pos - _lastSavedPos).abs() < 30) {
+        return;
+      }
+      _lastSavedAt = now;
+      _lastSavedPos = pos;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(key, '${widget.season}:${widget.episode}:$pos');
     })
@@ -1005,20 +1103,31 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   static const _remote = MethodChannel('streammax_tv/remote');
 
+  void _runJs(String js) {
+    _controller.runJavaScript(js).catchError((_) {});
+  }
+
   @override
   void initState() {
     super.initState();
     TvAds.instance.playerActive = true;
     _remote.invokeMethod('playerActive', true);
+    // Slow server hint only; playback is never switched by itself.
+    _slowTimer = Timer(const Duration(seconds: 30), () {
+      if (mounted && !_pageLoaded) setState(() => _loadFailed = true);
+    });
     _remote.setMethodCallHandler((call) async {
       final cmd = call.method;
       if (cmd == 'menuPos') {
-        final a = (call.arguments as List).cast<num>();
+        final raw = call.arguments;
+        if (raw is! List || raw.length < 3) return;
+        final a = raw.whereType<num>().toList();
+        if (a.length < 3) return;
         if (mounted) setState(() { _menuX = a[0].toDouble(); _menuY = a[1].toDouble(); _menuMode = a[2] > 0; });
         return;
       }
       if (cmd == 'caption' || cmd == 'language' || cmd == 'quality') {
-        _controller.runJavaScript(r'''
+        _runJs(r'''
           (function(){
             var v = document.querySelector('video'); if (!v) return;
             var cmd = 'CMD';
@@ -1050,7 +1159,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         '''.replaceAll('CMD', cmd));
         return;
       }
-      _controller.runJavaScript(
+      _runJs(
         "(function(){var v=document.querySelector('video'); if(!v) return;"
         " if('$cmd'==='pause') v.pause();"
         " else if('$cmd'==='play'){v.muted=false;v.play().catch(function(){});}"
@@ -1064,9 +1173,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   void dispose() {
+    _slowTimer?.cancel();
     TvAds.instance.playerActive = false;
     _remote.invokeMethod('playerActive', false);
     _remote.setMethodCallHandler(null);
+    // Stop audio/video immediately on Back instead of letting the
+    // WebView keep playing while the route animates away.
+    _runJs("document.querySelectorAll('video').forEach(function(v){try{v.pause();}catch(e){}});");
+    _controller.loadRequest(Uri.parse('about:blank')).catchError((_) {});
     super.dispose();
   }
 
@@ -1075,6 +1189,27 @@ class _PlayerScreenState extends State<PlayerScreen> {
         backgroundColor: Colors.black,
         body: Stack(children: [
             WebViewWidget(controller: _controller),
+            if (!_pageLoaded && !_loadFailed)
+              const Center(child: CircularProgressIndicator(color: _red)),
+            if (_loadFailed)
+              Positioned(
+                left: 48,
+                right: 48,
+                top: 40,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xE614161C),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: _red, width: 2),
+                  ),
+                  child: const Text(
+                    'Server slow hai ya nahi chala. Back dabakar dusra server khud choose karen.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
             if (_menuMode)
               Positioned(
                 left: MediaQuery.sizeOf(context).width * _menuX - 18,
@@ -1106,6 +1241,7 @@ class _FocusButtonState extends State<_FocusButton> {
         focusNode: widget.focusNode,
         autofocus: widget.autofocus,
         onFocusChange: (f) {
+          if (!mounted) return;
           setState(() => _focused = f);
           if (f && widget.scrollIntoView) Scrollable.ensureVisible(context, duration: const Duration(milliseconds: 300), alignment: 0.2);
         },
@@ -1154,13 +1290,34 @@ class _RemoteDialog extends StatefulWidget {
 }
 
 class _RemoteDialogState extends State<_RemoteDialog> {
+  FocusNode? _previousFocus;
+
   @override
   void initState() {
     super.initState();
+    _previousFocus = FocusManager.instance.primaryFocus;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || widget.nodes.isEmpty) return;
       widget.nodes[widget.initialIndex.clamp(0, widget.nodes.length - 1)].requestFocus();
     });
+  }
+
+  @override
+  void dispose() {
+    // Return remote focus to the button that opened the dialog,
+    // instead of leaving it nowhere behind the closed popup.
+    final previous = _previousFocus;
+    if (previous != null &&
+        !widget.nodes.contains(previous) &&
+        previous.canRequestFocus &&
+        previous.context != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (previous.canRequestFocus && previous.context != null) {
+          previous.requestFocus();
+        }
+      });
+    }
+    super.dispose();
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
@@ -1229,6 +1386,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   int _total = -1;
   Timer? _timer;
   bool _installRequested = false;
+  bool _starting = false;
+  bool _polling = false;
+  int _idlePolls = 0;
 
   @override
   void dispose() {
@@ -1264,6 +1424,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   }
 
   void _fail(String message) {
+    _starting = false;
     _timer?.cancel();
     if (!mounted) return;
     setState(() { _phase = 'failed'; _error = message; });
@@ -1271,7 +1432,11 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   }
 
   Future<void> _startUpdate() async {
+    if (_starting || _phase == 'downloading' || _phase == 'opening') return;
+    _starting = true;
+    _idlePolls = 0;
     if (widget.apkUrl.isEmpty) {
+      _starting = false;
       _fail('Update link is missing.');
       return;
     }
@@ -1295,12 +1460,15 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       _fail('Update could not be opened on this TV.');
       return;
     }
+    _starting = false;
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(milliseconds: 500), (_) => _poll());
     _poll();
   }
 
   Future<void> _poll() async {
+    if (_polling) return;
+    _polling = true;
     try {
       final m = await _channel.invokeMethod<Map<dynamic, dynamic>>('updateProgress');
       if (m == null || !mounted) return;
@@ -1331,8 +1499,13 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       } else if (status == 'failed') {
         _fail(_reasonText(reason));
       } else if (status == 'idle') {
-        _fail('Download stopped. Please try again.');
+        // DownloadManager can take a moment to register; only a
+        // repeated idle means the download really is gone.
+        if (++_idlePolls >= 6) {
+          _fail('Download stopped. Please try again.');
+        }
       } else {
+        _idlePolls = 0;
         setState(() {
           _status = status;
           _downloaded = downloaded;
@@ -1341,6 +1514,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       }
     } catch (_) {
       // Transient channel error: keep polling, the next tick retries.
+    } finally {
+      _polling = false;
     }
   }
 
@@ -1489,8 +1664,9 @@ class _SearchScreenState extends State<SearchScreen> {
       final results = (json.decode(r.body)['results'] as List?) ?? [];
       if (!mounted || token != _searchToken) return;
       setState(() => _results = results
+          .whereType<Map<String, dynamic>>()
           .where((e) => e['media_type'] == 'movie' || e['media_type'] == 'tv')
-          .map((e) => TitleItem.fromJson(e as Map<String, dynamic>, e['media_type'] == 'tv'))
+          .map((e) => TitleItem.fromJson(e, e['media_type'] == 'tv'))
           .where((t) => t.poster != null).toList());
     } catch (_) { if (mounted && token == _searchToken) setState(() => _results = []); }
   }
@@ -1594,7 +1770,11 @@ class _MyListScreenState extends State<MyListScreen> {
             const Text('Favorites', style: TextStyle(fontSize: 36, fontWeight: FontWeight.w800)),
             const SizedBox(height: 24),
             Expanded(child: _items.isEmpty
-                ? const Text('Your list is empty. Open a movie and add it to Favorites.', style: TextStyle(fontSize: 20, color: Colors.white60))
+                ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('Your list is empty. Open a movie and add it to Favorites.', style: TextStyle(fontSize: 20, color: Colors.white60)),
+                    const SizedBox(height: 24),
+                    _FocusButton(label: 'Back', autofocus: true, onPressed: () => Navigator.pop(context)),
+                  ])
                 : ListView(children: [for (final t in _items) _PosterRow(item: t, onDelete: () async { final prefs = await SharedPreferences.getInstance(); final list = prefs.getStringList('tv_my_list') ?? []; list.removeWhere((e) { final d = TitleItem.decode(e); if (d != null) return d.id == t.id && d.isTv == t.isTv; final parts = e.split(':'); return parts.length > 1 && parts[0] == (t.isTv ? 'tv' : 'movie') && int.tryParse(parts[1]) == t.id; }); await prefs.setStringList('tv_my_list', list); if (mounted) setState(() => _items.removeWhere((x) => x.id == t.id && x.isTv == t.isTv)); })])),
           ]),
         )),
@@ -1609,15 +1789,16 @@ class SplashScreen extends StatefulWidget {
 
 class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1800))..forward();
+  Timer? _timer;
   @override
   void initState() {
     super.initState();
-    Future.delayed(const Duration(milliseconds: 2200), () {
+    _timer = Timer(const Duration(milliseconds: 2200), () {
       if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const HomeScreen()));
     });
   }
   @override
-  void dispose() { _c.dispose(); super.dispose(); }
+  void dispose() { _timer?.cancel(); _c.dispose(); super.dispose(); }
   @override
   Widget build(BuildContext context) => Scaffold(
         backgroundColor: _bg,
@@ -1703,7 +1884,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
       crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Text('Watch History', style: TextStyle(fontSize: 40, fontWeight: FontWeight.w900)),
         const SizedBox(height: 24),
-        if (_list.isEmpty) const Text('You have not watched anything yet.', style: TextStyle(fontSize: 22, color: Colors.white70)),
+        if (_list.isEmpty) ...[
+          const Text('You have not watched anything yet.', style: TextStyle(fontSize: 22, color: Colors.white70)),
+          const SizedBox(height: 24),
+          _FocusButton(label: 'Back', autofocus: true, onPressed: () => Navigator.pop(context)),
+        ],
         Expanded(child: ListView(children: [
           for (var i = 0; i < _list.length; i++)
             _PosterRow(
@@ -1715,8 +1900,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 if (item == null || item.id == 0) return;
                 final prefs = await SharedPreferences.getInstance();
                 final v = prefs.getString('resume_${item.isTv ? 'tv' : 'movie'}_${item.id}')?.split(':') ?? [];
-                final season = v.isNotEmpty ? int.tryParse(v[0]) ?? 1 : 1;
-                final episode = v.length > 1 ? int.tryParse(v[1]) ?? 1 : 1;
+                final season = (v.isNotEmpty ? int.tryParse(v[0]) ?? 1 : 1).clamp(1, 999);
+                final episode = (v.length > 1 ? int.tryParse(v[1]) ?? 1 : 1).clamp(1, 9999);
                 final startAt = v.length > 2 ? int.tryParse(v[2]) ?? 0 : 0;
                 // English Server 1 from the shared servers.json;
                 // built-in defaults if the config hides them all.
@@ -1807,6 +1992,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(width: 16),
               _FocusButton(label: 'Save Name', onPressed: () async {
                 final name = _nameCtrl.text.trim();
+                if (name.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Please enter your name first')));
+                  return;
+                }
                 final prefs = await SharedPreferences.getInstance();
                 await prefs.setString('tv_user_name', name);
                 try { await FirebaseAnalytics.instance.setUserProperty(name: 'user_name', value: name); } catch (_) {}

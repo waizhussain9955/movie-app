@@ -45,7 +45,7 @@ Map<String, Object?> _slot({
     };
 
 void main() {
-  group('generic 5 slots', () {
+  group('generic top 10 slots', () {
     test('disabled empty slots do not appear, existing preserved', () {
       final c = ServerConfig.tryParse(_config([_slot(enabled: false, movie: '')]));
       expect(c, isNotNull);
@@ -77,7 +77,7 @@ void main() {
 
     test('invalid pattern skipped, config survives', () {
       final c = ServerConfig.tryParse(
-          _config([_slot(movie: 'not a url'), _slot(slot: 9)]))!;
+          _config([_slot(movie: 'not a url'), _slot(slot: 11)]))!;
       expect(c.byId('slot-1'), isNull);
       expect(c.byId('existing-one'), isNotNull);
     });
@@ -90,6 +90,15 @@ void main() {
       ]))!;
       expect(good.byId('slot-1')!.buildUrl(tmdbId: 1, imdbId: 'tt123'),
           'https://example.com/m/tt123');
+    });
+
+    test('slots 6 to 10 are accepted, slot 11 is not', () {
+      final c = ServerConfig.tryParse(_config([
+        for (var n = 6; n <= 11; n++) _slot(slot: n),
+      ]))!;
+      expect(c.slots.map((e) => e.slot), [6, 7, 8, 9, 10]);
+      expect(c.byId('slot-10'), isNotNull);
+      expect(c.byId('slot-11'), isNull);
     });
 
     test('malformed slots never crash parse', () {

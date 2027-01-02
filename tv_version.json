@@ -1,7 +1,7 @@
 {
   "version_code": 4,
   "version_name": "1.0.3",
-  "apk_url": "https://github.com/waizhussain9955/movie-app/releases/download/tv-v1.0.3/StreamMaxTV.apk",
+  "apk_url": "https://github.com/waizhussain9955/streammax-releases/releases/download/tv-v1.0.3/StreamMaxTV.apk",
   "update_title": "New update available",
   "changelog": "StreamMax TV v1.0.3 - backend servers, scheduled ads auto-dismiss, startup and remote focus fixes"
 }

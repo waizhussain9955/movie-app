@@ -39,6 +39,7 @@ Watch History aur Download App.
 - [ ] Abdul ka phone aur computer par test, jo masla aye wo fix
 - [ ] Har server ka browser test: full movie chalti hai, Hindi audio, rukti to nahi
 - [x] Backend Phase 5 (2026-12-29): website bhi wahi `servers.json` parhti hai jo mobile + TV parhte hain; English Server 1-5 pehle, HD Hindi Server 1-5 sab se last (sirf jab Hindi available confirm ho), real naam chhupe, defaults + 7-day cache offline ke liye
+- [x] Website audit fix (2027-01-02, Abdul test baqi): hero sirf released titles + fallback (loading par nahi atkta), manual slots 1-10, slot/named duplicate server ek dafa, Hindi/English server apni language group mein hi, player auto-switch/reload nahi (manual server hi chalta hai), back par player band, My List/History corrupt data guard, search low-vote titles bhi, mobile/tablet overflow fix, Worker sirf 9771.help par warna fallback config
 - [ ] Speed: images lazy load, page tez khule
 - [ ] SEO: title, description, sitemap mein website ka page
 
